@@ -1,0 +1,136 @@
+# Authorship: {{{ 
+""" 
+Written by: Dario C. Lewczyk
+Date: 02/06/2026
+"""
+#}}}
+#  Imports: {{{ 
+from __future__ import annotations
+
+import csv
+import time
+from datetime import datetime
+from pathlib import Path
+from queue import Queue, Empty
+from threading import Thread, Event
+from typing import Iterable, List, Any
+#}}}
+
+# MTFLogger: {{{ 
+class MTFLogger:
+    """
+    Background, crash-safe CSV logger.
+
+    - Creates a unique, timestamped file on construction.
+    - Accepts rows via `log(row)`.
+    - Flushes in a background thread.
+    - Guaranteed close via `close()` or context manager.
+    """
+    # __init__: {{{ 
+    def __init__(
+        self,
+        base_filename: str = "experiment",
+        dest: str | Path | None = None,
+        flush_interval: float = 2.0,
+    ) -> None:
+        self.dest = Path(dest) if dest is not None else Path.cwd()
+        self.dest.mkdir(parents=True, exist_ok=True)
+
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        fname = f"{base_filename}_{timestamp}.csv"
+        self.filepath = self.dest / fname
+
+        self.flush_interval = flush_interval 
+        # Queue for rows: {{{ 
+        self._queue: "Queue[List[Any]]" = Queue()
+        self._stop_event = Event()
+        #}}} 
+        # Open file + write header: {{{ 
+        self._file = self.filepath.open("w", newline="")
+        self._writer = csv.writer(self._file)
+        self._writer.writerow(
+            [
+                "Time_min",
+                "TC_C_degC",
+                "TC_D_degC",
+                "Delta_T_C_minus_D_degC",
+                "Setpoint_degC",
+                "Delta_T_C_minus_SP_degC",
+                "kP",
+                "kI",
+                "kD",
+            ]
+        )
+        self._file.flush()
+        #}}} 
+        # Background flush thread: {{{ 
+        self._thread = Thread(target=self._flusher, daemon=True)
+        self._thread.start()
+        #}}}
+
+    #}}}
+    # log: {{{ 
+    def log(self, row: Iterable[Any]) -> None:
+        """Queue a row to be written to CSV."""
+        self._queue.put(list(row))
+    #}}}
+    # _flusher: {{{ 
+    def _flusher(self) -> None:
+        """Background thread: periodically flush queued rows to disk."""
+        while not self._stop_event.is_set():
+            try:
+                # Block for a bit, then drain queue
+                time.sleep(self.flush_interval)
+                self._flush_all()
+            except Exception:
+                # In production you might log this somewhere else
+                pass
+        # Final flush on exit
+        self._flush_all()
+    #}}}
+    #  _flush_all: {{{ 
+    def _flush_all(self) -> None:
+        """Write all queued rows to disk."""
+        wrote_any = False
+        while True:
+            try:
+                row = self._queue.get_nowait()
+            except Empty:
+                break
+            self._writer.writerow(row)
+            wrote_any = True
+        if wrote_any:
+            self._file.flush()
+    #}}}
+    # flush: {{{ 
+    def flush(self) -> None:
+        """Public flush method if you want to force a flush."""
+        self._flush_all()
+    #}}}
+    # close: {{{ 
+    def close(self) -> None:
+        """Stop thread, flush remaining rows, and close file."""
+        if self._stop_event.is_set():
+            return
+        self._stop_event.set()
+        self._thread.join(timeout=5.0)
+        self._flush_all()
+        self._file.close()
+    #}}}
+    # __enter__: {{{ 
+    def __enter__(self) -> "MTFLogger":
+        return self
+    #}}}
+    #  __exit__: {{{ 
+    def __exit__(self, exc_type, exc, tb) -> None:
+        self.close()
+    #}}}
+    # __del__: {{{ 
+    def __del__(self) -> None:
+        try:
+            self.close()
+        except Exception:
+            pass
+    #}}}
+
+#}}}

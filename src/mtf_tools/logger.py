@@ -54,6 +54,7 @@ class MTFLogger:
                 "TC_C_degC",
                 "TC_D_degC",
                 "Delta_T_C_minus_D_degC",
+                "voltage",
                 "Setpoint_degC",
                 "Delta_T_C_minus_SP_degC",
                 "kP",

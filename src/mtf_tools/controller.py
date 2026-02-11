@@ -14,6 +14,7 @@ from typing import Optional
 
 from epics import caget, caput
 
+from mtf_tools.autotuner import FurnaceAutotuner
 from mtf_tools.pvs import BL_PVS, LOCAL_PVS
 from mtf_tools.utils import k_to_c, c_to_k
 from mtf_tools.config import FurnaceLimits, FurnaceConstants
@@ -21,7 +22,6 @@ from mtf_tools.logger import MTFLogger
 from mtf_tools.plotter import MTFPlotter
 
 #}}}
-
 # PV: {{{ 
 @dataclass
 class PV:
@@ -91,6 +91,9 @@ class MTFV5PID:
         self._log_dest = log_dest
 
         self.pvs = MTFPVConfig(self._mode)
+        # give autotune access
+        self.furnace_autotuner = FurnaceAutotuner(self) 
+        self._pid_frozen = False
 
 
         self._pid_thread = None
@@ -99,6 +102,7 @@ class MTFV5PID:
         # Runtime objects
         self.logger: Optional[MTFLogger] = None
         self.plotter: Optional[MTFPlotter] = None
+        
 
         # Time reference
         self._t0 = time.time()
@@ -108,6 +112,7 @@ class MTFV5PID:
         self._temp1_data: list[float] = []
         self._temp2_data: list[float] = []
         self._delta_t_data: list[float] = []
+        self._voltage_data: list[float] = []
         self._setpoint_data: list[float] = []
         self._delta_t_set_data: list[float] = []
         self._kp_data: list[float] = []
@@ -123,7 +128,11 @@ class MTFV5PID:
         self._ramp_rate = self.pvs.ramp_rate.get()
         self._setpoint = self.pvs.setpoint.get()
         self._pctv = self.pvs.heater_pct.get()
-        self._voltage = self._pctv * self._const.psu_max_voltage
+        if self._pctv <1:
+            pctv = self._pctv
+        else:
+            pctv = self._pctv / 100
+        self._voltage = pctv * self._const.psu_max_voltage
 
         # Units for TC D
         self.input_c_units = self._const.input_c_units
@@ -142,6 +151,9 @@ class MTFV5PID:
     @property
     def thermocouple_d_data(self) -> list[float]:
         return self._temp2_data
+    @property
+    def voltage_data(self) -> list[float]:
+        return self._voltage_data
 
     @property
     def setpoint_data(self) -> list[float]:
@@ -175,7 +187,11 @@ class MTFV5PID:
 
     @property
     def voltage(self) -> float:
-        self._voltage = self.pctv * self._const.psu_max_voltage
+        if self.pctv < 1:
+            pctv = self.pctv
+        else:
+            pctv = self.pctv / 100
+        self._voltage = pctv * self._const.psu_max_voltage
         return self._voltage
     #}}}
     #  --- Thermocouple properties ---: {{{ 
@@ -208,7 +224,8 @@ class MTFV5PID:
     def kp(self, v: float) -> None:
         if not isinstance(v, (float, int)):
             raise ValueError("Proportional gain must be a number")
-        new_val = self.pvs.kp.put(v) 
+        self.pvs.kp.put(v) 
+        new_val = self.kp
         print(f"The proportional gain has been set to: {new_val}.")
 
     @property
@@ -219,7 +236,8 @@ class MTFV5PID:
     def ki(self, v: float) -> None:
         if not isinstance(v, (float, int)):
             raise ValueError("Integral gain must be a number")
-        new_val = self.pvs.ki.put(v)
+        self.pvs.ki.put(v)
+        new_val = self.ki
         print(f"The integral gain has been set to: {new_val}.")
 
     @property
@@ -230,7 +248,8 @@ class MTFV5PID:
     def kd(self, v: float) -> None:
         if not isinstance(v, (float, int)):
             raise ValueError("Derivative gain must be a number")
-        new_val = self.pvs.kd.put(v)
+        self.pvs.kd.put(v)
+        new_val = self.kd
         print(f"The derivative gain has been set to: {new_val}.")
     #}}} 
     # --- Output range, ramping, autotune ---: {{{ 
@@ -282,7 +301,8 @@ class MTFV5PID:
                 "You can change this using FurnaceLimits, but be careful."
             )
             v = self._limits.ramp_rate_limit
-        new_val = self.pvs.ramp_rate.put(v)
+        self.pvs.ramp_rate.put(v)
+        new_val = self.ramp_rate
         print(f"The ramp rate has been set to: {self.ramp_rate} K/min.")
 
     @property
@@ -372,18 +392,119 @@ class MTFV5PID:
             self.kd = kd
         #}}}
         #  Start the background PID updater: {{{ 
-        if self._pid_thread is None or not self._pid_thread.is_alive():
-            self._pid_thread_stop.clear()
-            self._pid_thread = threading.Thread(
-                target = self._pid_update_loop,
-                args = (update_rate,), # Update interval in s
-                daemon = True,
-            )
-            self._pid_thread.start()
-            print('Background PID updater started')
+        # guard against frozen updater: {{{ 
+        if self._pid_frozen:
+            print("[Controller] PID updater is frozen; not starting adaptive PID.")
+        #}}}
+        # if not frozen: {{{ 
+        else:
+            if self._pid_thread is None or not self._pid_thread.is_alive():
+                self._pid_thread_stop.clear()
+                self._pid_thread = threading.Thread(
+                    target = self._pid_update_loop,
+                    args = (update_rate,), # Update interval in s
+                    daemon = True,
+                )
+                self._pid_thread.start()
+                print('Background PID updater started')
+        #}}}
         #}}}
         self.print_setpoint_and_ramp_rate()
         self.print_pid()
+    #}}} 
+    # analyze_last_ramp {{{
+    def analyze_last_ramp(self, sp_threshold: float, settle_band: float):
+        """
+        Analyze the most recent ramp based on setpoint and TC C data.
+        Returns a metrics dict or None if analysis is not possible.
+        """
+        times = self._time_data
+        temps = self._temp1_data
+        sps = self._setpoint_data
+    
+        if len(times) < 20:
+            print("[Autotune] Not enough data to analyze ramp.")
+            return None
+    
+        # Find ramp start: 
+        #   first point where setpoint changes 
+        #                   by >= sp_threshold
+        # Find ramp start: {{{ 
+        ramp_start_idx = None
+        for i in range(5, len(sps)):
+            if abs(sps[i] - sps[i - 5]) >= sp_threshold:
+                ramp_start_idx = i - 5
+                break
+    
+        if ramp_start_idx is None:
+            print("[Autotune] No ramp found in data.")
+            return None
+    
+        final_sp = sps[-1]
+        #}}}  
+        # Peak temp after ramp start: {{{ 
+        peak_temp = max(temps[ramp_start_idx:])
+        overshoot = peak_temp - final_sp
+    
+        # Rise time: time to first cross final_sp
+        rise_idx = None
+        for i in range(ramp_start_idx, len(temps)):
+            if temps[i] >= final_sp:
+                rise_idx = i
+                break
+    
+        if rise_idx is not None:
+            rise_time = times[rise_idx] - times[ramp_start_idx]
+        else:
+            rise_time = None
+        #}}}
+    
+        # Settling time: 
+        #   last time when temp leaves band 
+        #               [sp ± settle_band]
+        # Settling time: {{{ 
+        lower = final_sp - settle_band
+        upper = final_sp + settle_band
+        settle_idx = None
+        for i in range(len(temps) - 1, ramp_start_idx - 1, -1):
+            if lower <= temps[i] <= upper:
+                settle_idx = i
+            else:
+                break
+    
+        if settle_idx is not None:
+            settling_time = times[settle_idx] - times[ramp_start_idx]
+        else:
+            settling_time = None
+    
+        #}}} 
+        # simple ramp slope: linear fit: {{{ 
+        if rise_idx is not None and rise_idx > ramp_start_idx + 3:
+            t0 = times[ramp_start_idx]
+            t1 = times[rise_idx]
+            y0 = temps[ramp_start_idx]
+            y1 = temps[rise_idx]
+            slope = (y1 - y0) / (t1 - t0) if (t1 - t0) > 0 else 0.0
+        else:
+            slope = 0.0
+        #}}}
+        # Compile Metrics: {{{ 
+        metrics = {
+            "ramp_start_idx": ramp_start_idx,
+            "final_sp": final_sp,
+            "peak_temp": peak_temp,
+            "overshoot": overshoot,
+            "rise_time": rise_time if rise_time is not None else 0.0,
+            "settling_time": settling_time if settling_time is not None else 0.0,
+            "slope": slope,
+            "old_kp": self.kp,
+            "old_ki": self.ki,
+            "old_kd": self.kd,
+        }
+    
+        #}}}
+        return metrics
+    #}}}
     #}}}
     # get_elapsed_time_min: {{{ 
     @staticmethod
@@ -403,6 +524,7 @@ class MTFV5PID:
             delta_t (°C) - TC_C − TC_D
             setpoint (°C)
             delta_t_set (°C) - TC_C − Setpoint
+            voltage (V): 
             kp, ki, kd
         """
         # collecting data: {{{ 
@@ -415,6 +537,8 @@ class MTFV5PID:
         delta_t = temp1 - temp2
         delta_t_set = temp1 - setpoint
 
+        voltage = self.voltage
+
         kp = self.kp
         ki = self.ki
         kd = self.kd
@@ -425,6 +549,7 @@ class MTFV5PID:
             temp1,
             temp2,
             delta_t,
+            voltage,
             setpoint,
             delta_t_set,
             kp,
@@ -439,6 +564,7 @@ class MTFV5PID:
         self._temp1_data.clear()
         self._temp2_data.clear()
         self._delta_t_data.clear()
+        self._voltage_data.clear()
         self._setpoint_data.clear()
         self._delta_t_set_data.clear()
         self._kp_data.clear()
@@ -446,14 +572,13 @@ class MTFV5PID:
         self._kd_data.clear()
     #}}}
     # _append_data: {{{ 
-
-    #}}}
     def _append_data(
         self,
         current_time: float,
         temp1: float,
         temp2: float,
         delta_t: float,
+        voltage: float,
         setpoint: float,
         delta_t_set: float,
         kp: float,
@@ -467,6 +592,7 @@ class MTFV5PID:
         self._delta_t_data.append(delta_t)
         self._setpoint_data.append(setpoint)
         self._delta_t_set_data.append(delta_t_set)
+        self._voltage_data.append(voltage)
         self._kp_data.append(kp)
         self._ki_data.append(ki)
         self._kd_data.append(kd)
@@ -479,6 +605,7 @@ class MTFV5PID:
                     temp1,
                     temp2,
                     delta_t,
+                    voltage,
                     setpoint,
                     delta_t_set,
                     kp,
@@ -527,9 +654,10 @@ class MTFV5PID:
                 self._time_data,
                 self._temp1_data,
                 self._temp2_data,
-                self._delta_t_data,
+                self._delta_t_data, 
                 self._setpoint_data,
                 self._delta_t_set_data,
+                self._voltage_data, 
                 self._kp_data,
                 self._ki_data,
                 self._kd_data,
@@ -566,12 +694,56 @@ class MTFV5PID:
             self.kd = kd
         self.print_pid()
     #}}}
+    #}}}
+    # auto_adjust_pid_from_metrics {{{
+    def auto_adjust_pid_from_metrics(
+        self,
+        metrics,
+        target_overshoot,
+        target_settling,
+        max_change_frac,
+        apply=True,
+    ):
+        old_kp = self.kp
+        old_ki = self.ki
+        old_kd = self.kd
+    
+        overshoot = metrics["overshoot"]
+        if target_overshoot <= 0:
+            scale = 1.0
+        else:
+            scale = overshoot / target_overshoot
+    
+        # Clamp scale to avoid insane changes
+        scale = max(0.0, min(scale, 3.0))
+    
+        # If overshoot too high → reduce P
+        kp_factor = 1.0 - max_change_frac * (scale - 1.0)
+        kp_new = old_kp * kp_factor
+    
+        ki_new = old_ki
+        kd_new = old_kd
+    
+        result = {
+            "kp": kp_new,
+            "ki": ki_new,
+            "kd": kd_new,
+            "old_kp": old_kp,
+            "old_ki": old_ki,
+            "old_kd": old_kd,
+        }
+    
+        if apply:
+            self.set_pid(kp_new, ki_new, kd_new)
+    
+        return result
+    #}}}
     # update_pid_prms: {{{ 
     def update_pid_prms(self, temperature: float) -> None:
         """
         Set PID values based on a calibration vs temperature (°C).
         """
-        if temperature >= 450:
+        if temperature >= 100:
             kp = -0.0109 * temperature + 21.835
             ki = 4e-5 * temperature**2 + 0.0192 * temperature + 26.755
             kd = 100.0
@@ -606,6 +778,58 @@ class MTFV5PID:
             self._pid_thread = None
             print('Background PID updater stopped')
     #}}}
+    # freeze_pid: {{{     
+    def freeze_pid(self):
+        """
+        Stop the background PID updater so 
+        autotuning can run cleanly.
+        """
+        self.stop_pid_updater()
+        self._pid_frozen = True
+        print("[Controller] PID updater frozen for autotuning.")
+    #}}}
+    # unfreeze_pid: {{{ 
+    def unfreeze_pid(self):
+        self._pid_frozen = False
+        print("[Controller] PID updater unfrozen. Adaptive PID remains OFF until user restarts it.")
+    #}}}
+    # start_autotune {{{
+    def start_autotune(self):
+        """
+        High-level wrapper to safely start autotuning.
+        Freezes adaptive PID, enables the autotuner, 
+        and starts its thread.
+        """
+    
+        # Enable autotuner state machine
+        self.furnace_autotuner.enable(True)
+    
+        # Start autotuner thread
+        self.furnace_autotuner.start()
+    
+        print("[Controller] Autotune started. Waiting for next ramp...")
+    #}}}
+
+
+    # stop_autotune {{{
+    def stop_autotune(self):
+        """
+        High-level wrapper to safely stop autotuning.
+        Disables autotuner, stops its thread, and unfreezes PID.
+        Does NOT restart adaptive PID automatically.
+        """
+        # Disable autotuner state machine
+        self.furnace_autotuner.enable(False)
+    
+        # Stop autotuner thread
+        self.furnace_autotuner.stop()
+    
+        # Allow PID updater to be restarted manually
+        self.unfreeze_pid()
+    
+        print("[Controller] Autotune stopped. Adaptive PID remains OFF until restarted.")
+    #}}}
+
     #  context_manager: {{{ 
 
     def __enter__(self) -> "MTFV5PID":
@@ -616,6 +840,5 @@ class MTFV5PID:
 
 
     #}}}
-   
 
 #}}}

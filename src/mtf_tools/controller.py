@@ -11,6 +11,7 @@ import time
 import threading
 from dataclasses import dataclass
 from typing import Optional
+from pathlib import Path
 
 from epics import caget, caput
 
@@ -20,6 +21,7 @@ from mtf_tools.utils import k_to_c, c_to_k
 from mtf_tools.config import FurnaceLimits, FurnaceConstants
 from mtf_tools.logger import MTFLogger
 from mtf_tools.plotter import MTFPlotter
+from mtf_tools.pid.model import PIDModel
 
 #}}}
 # PV: {{{ 
@@ -58,6 +60,8 @@ class MTFPVConfig:
 
         # Here we keep them as raw strings; you can also wrap them as PV objects if you prefer.
         self.heater_pct     = PV(read=pvs["heater_pct"])
+        self.manual_pct     = PV(read=pvs["manual_pct"], write=pvs['manual_pct'])
+        self.manual_pct_rbv = PV(read=pvs["manual_pct_rbv"])
         self.chan_c_temp    = PV(read=pvs["chan_c_temp"])
         self.chan_d_temp    = PV(read=pvs["chan_d_temp"])
 
@@ -68,11 +72,21 @@ class MTFPVConfig:
         self.setpoint_rbv   = PV(read=pvs["setpoint_rbv"])
 
         self.range          = PV(read=pvs["range"], write=pvs["range"])
-        self.autotune       = PV(read=pvs["autotune"], write=pvs["autotune"])
+        self.mode           = PV(read=pvs['mode'], write=pvs["mode"])
+        self.mode_rbv       = PV(read=pvs['mode_rbv'])
+        
 
         self.kp             = PV(read=pvs["kp"], write=pvs["kp"])
         self.ki             = PV(read=pvs["ki"], write=pvs["ki"])
         self.kd             = PV(read=pvs["kd"], write=pvs["kd"])
+
+        self.autotune       = PV(read=pvs["autotune"], write=pvs["autotune"])
+        self.autotune_rbv   = PV(read=pvs["autotune_rbv"]) 
+
+        self.autotune_term  = PV(read=pvs["autotune_term"], write=pvs['autotune_term'])
+        self.tunest_status  = PV(read=pvs["tunest_status"])
+        self.tunest_stage   = PV(read=pvs["tunest_stage"])
+        self.tunest_error   = PV(read=pvs["tunest_error"])
 
 #}}}
 # MTFV5PID: {{{ 
@@ -83,8 +97,11 @@ class MTFV5PID:
     - mode = 0 → beamline PVs
     - mode = 1 → local PVs
     """
-
-    def __init__(self, mode: int = 0, log_dest: Optional[str] = None) -> None:
+    # __init__: {{{ 
+    def __init__(
+        self, mode: int = 0, 
+        log_dest: Optional[str] = None
+    ) -> None:
         self._mode = mode
         self._limits = FurnaceLimits()
         self._const = FurnaceConstants()
@@ -94,6 +111,13 @@ class MTFV5PID:
         # give autotune access
         self.furnace_autotuner = FurnaceAutotuner(self) 
         self._pid_frozen = False
+
+        # Keep track of if auto updating PID
+        self._auto_updating_pid = False
+
+        # PIDModel
+        
+        self.pid_model = PIDModel()
 
 
         self._pid_thread = None
@@ -107,7 +131,8 @@ class MTFV5PID:
         # Time reference
         self._t0 = time.time()
 
-        # Data arrays for plotting
+        
+        # Data arrays for plotting: {{{ 
         self._time_data: list[float] = []
         self._temp1_data: list[float] = []
         self._temp2_data: list[float] = []
@@ -118,8 +143,9 @@ class MTFV5PID:
         self._kp_data: list[float] = []
         self._ki_data: list[float] = []
         self._kd_data: list[float] = []
+        #}}}
 
-        # Initial reads
+        # Initial reads {{{
         self._temperature_c = self.pvs.chan_c_temp.get()
         self._temperature_d = self.pvs.chan_d_temp.get()
         self._kp = self.pvs.kp.get()
@@ -133,6 +159,7 @@ class MTFV5PID:
         else:
             pctv = self._pctv / 100
         self._voltage = pctv * self._const.psu_max_voltage
+        #}}}
 
         # Units for TC D
         self.input_c_units = self._const.input_c_units
@@ -178,8 +205,7 @@ class MTFV5PID:
     @property
     def delta_t_set_data(self) -> list[float]:
         return self._delta_t_set_data
-    #}}}
-    
+    #}}} 
     # --- PSU Properties: --- {{{  
     @property
     def pctv(self) -> float:
@@ -193,6 +219,15 @@ class MTFV5PID:
             pctv = self.pctv / 100
         self._voltage = pctv * self._const.psu_max_voltage
         return self._voltage
+    @property
+    def manual_out(self) -> float:
+        return self.pvs.manual_pct_rbv.get()
+    @manual_out.setter
+    def manual_out(self, v:float = 0) -> None:
+        if v <0 or v >100:
+            raise ValueError("Your voltage must be between 0 and 100")
+        self.pvs.manual_pct.put(v)  
+        print(f'New Manual Output: {v}% of ON')
     #}}}
     #  --- Thermocouple properties ---: {{{ 
     @property
@@ -224,9 +259,9 @@ class MTFV5PID:
     def kp(self, v: float) -> None:
         if not isinstance(v, (float, int)):
             raise ValueError("Proportional gain must be a number")
-        self.pvs.kp.put(v) 
-        new_val = self.kp
-        print(f"The proportional gain has been set to: {new_val}.")
+        self.pvs.kp.put(v)  
+        if not self._auto_updating_pid:
+            print(f"The proportional gain has been set to: {self.kp}.")
 
     @property
     def ki(self) -> float:
@@ -236,9 +271,9 @@ class MTFV5PID:
     def ki(self, v: float) -> None:
         if not isinstance(v, (float, int)):
             raise ValueError("Integral gain must be a number")
-        self.pvs.ki.put(v)
-        new_val = self.ki
-        print(f"The integral gain has been set to: {new_val}.")
+        self.pvs.ki.put(v) 
+        if not self._auto_updating_pid:
+            print(f"The integral gain has been set to: {self.ki}.")
 
     @property
     def kd(self) -> float:
@@ -248,11 +283,29 @@ class MTFV5PID:
     def kd(self, v: float) -> None:
         if not isinstance(v, (float, int)):
             raise ValueError("Derivative gain must be a number")
-        self.pvs.kd.put(v)
-        new_val = self.kd
-        print(f"The derivative gain has been set to: {new_val}.")
+        self.pvs.kd.put(v) 
+        if not self._auto_updating_pid:
+            print(f"The derivative gain has been set to: {self.kd}.")
     #}}} 
-    # --- Output range, ramping, autotune ---: {{{ 
+    # --- Output range, ramping ---: {{{ 
+    @property
+    def output3_mode(self) -> int:
+        return self.pvs.mode_rbv.get()
+    @output3_mode.setter
+    def output3_mode(self, v:int = 1) -> None:
+        if v not in (0,1, 3):
+            raise ValueError(
+                "Output Mode (CH3) MUST be 0 or 1\n 0 = Manual, 1 = PID") 
+        self.pvs.mode.put(v)
+         
+        txt = None
+        if v == 0:
+            txt = "OFF"
+        elif v == 1:
+            txt = "PID LOOP"
+        elif v == 3:
+            txt = "OPEN LOOP (Manual)"
+        print(f"OUTPUT MODE 3 Set to: {v} ({txt})")
     @property
     def output_range3(self) -> int:
         return self.pvs.range.get()
@@ -261,8 +314,8 @@ class MTFV5PID:
     def output_range3(self, v: int = 0) -> None:
         if v not in (0, 1):
             raise ValueError("Output Range (CH3) MUST BE 0 or 1!")
-        new_val = self.pvs.range.put(v)
-        print(f"The OUT3 Range has been set to: {new_val}")
+        self.pvs.range.put(v)
+        print(f"The OUT3 Range has been set to: {self.output_range3}")
 
     @property
     def ramping_range3(self) -> int:
@@ -272,19 +325,56 @@ class MTFV5PID:
     def ramping_range3(self, v: int = 0) -> None:
         if v not in (0, 1):
             raise ValueError("The RAMPING value can only be 0 or 1")
-        new_val = self.pvs.ramping.put(v)
-        print(f"The Ramping status is now: {new_val}.")
+        self.pvs.ramping.put(v)
+        print(f"The Ramping status is now: {self.ramping_range3}.")
+
+    #}}}
+    # LS336 autotune: {{{  
+    @property
+    def ls336_autotune(self) -> int:
+        return self.pvs.autotune_rbv.get()
+
+    @ls336_autotune.setter
+    def ls336_autotune(self, v: int) -> None:
+        if v not in (0, 1, 2):
+            raise ValueError("Autotune only takes 0 or 1")
+        self.pvs.autotune.put(v)
+        if v == 0:
+            mode = "P"
+        elif v == 1:
+            mode = "PI"
+        else:
+            mode = "PID"
+        print(f"Autotuning MODE: {mode} ({v}).")
 
     @property
-    def autotune(self) -> int:
-        return self.pvs.autotune
+    def ls336_stop_autotune(self) -> None:
+        self.pvs.autotune_term.put(1)
+        print('Terminated LS336 Autotuning')
 
-    @autotune.setter
-    def autotune(self, v: int) -> None:
-        if v not in (0, 1):
-            raise ValueError("Autotune only takes 0 or 1")
-        new_val = self.pvs.autotune.put(v)
-        print(f"Autotuning status: {new_val}.")
+    @property
+    def ls336_autotune_status(self) -> int:
+        v = self.pvs.tunest_status.get()
+        if v == 0:
+            sts = "IDLE"
+        else:
+            sts = "AUTOTUNING"
+        print(f'[LS336]: Autotuning with STS: {v}: {sts}')
+        return self.pvs.tunest_status.get()
+    @property
+    def ls336_autotune_stage(self) -> int:
+        v = self.pvs.tunest_stage.get()
+        print(f'[LS336]: Autotune stage: {v}')
+        return self.pvs.tunest_stage.get()
+    @property
+    def ls336_autotune_error(self) -> int:
+        v = self.pvs.tunest_error.get()
+        if v == 0:
+            error = 'NONE'
+        else:
+            error = 'TRUE'
+        print(f'[LS336]: Autotuning error: {error}')
+        return self.pvs.tunest_error.get()
     #}}}
     #  --- Ramp rate & setpoint ---: {{{ 
     @property
@@ -303,7 +393,7 @@ class MTFV5PID:
             v = self._limits.ramp_rate_limit
         self.pvs.ramp_rate.put(v)
         new_val = self.ramp_rate
-        print(f"The ramp rate has been set to: {self.ramp_rate} K/min.")
+        print(f"The ramp rate has been set to: {new_val} K/min.")
 
     @property
     def setpoint(self) -> float:
@@ -344,6 +434,7 @@ class MTFV5PID:
         self._setpoint = self.pvs.setpoint_rbv.get() 
         print(f"Changed setpoint to: {v_k} K ({v} °C)")
     #}}} 
+    #}}}
     # get_current_temp: {{{ 
     def get_current_temp(self, channel: str = "C") -> None:
         """ Fast way to get the current temp on either Channel C or D """
@@ -362,6 +453,13 @@ class MTFV5PID:
     def print_pid(self) -> None:
         print(f"Current PID: P: {self.kp}, I: {self.ki}, D: {self.kd}.")
     #}}}
+    # print_ls336_autotune_status: {{{ 
+    def print_ls336_autotune_status(self):
+        status = self.ls336_autotune_status
+        stage = self.ls336_autotune_stage
+        error = self.ls336_autotune_error
+        print(f'[LS336]: Status: {status}, Stage: {stage}, Error: {error}')
+    #}}}
     #  print_setpoint_and_ramp_rate: {{{ 
     def print_setpoint_and_ramp_rate(self) -> None:
         print(
@@ -377,6 +475,7 @@ class MTFV5PID:
         kp: Optional[float] = None,
         ki: Optional[float] = None,
         kd: Optional[float] = None,
+        start_adaptive_pid:bool = True,
         update_rate:float = 1.0,
     ) -> None:
         # Initial sets: {{{ 
@@ -391,27 +490,38 @@ class MTFV5PID:
         if kd is not None:
             self.kd = kd
         #}}}
-        #  Start the background PID updater: {{{ 
-        # guard against frozen updater: {{{ 
-        if self._pid_frozen:
-            print("[Controller] PID updater is frozen; not starting adaptive PID.")
-        #}}}
-        # if not frozen: {{{ 
-        else:
-            if self._pid_thread is None or not self._pid_thread.is_alive():
-                self._pid_thread_stop.clear()
-                self._pid_thread = threading.Thread(
-                    target = self._pid_update_loop,
-                    args = (update_rate,), # Update interval in s
-                    daemon = True,
-                )
-                self._pid_thread.start()
-                print('Background PID updater started')
-        #}}}
-        #}}}
+        if start_adaptive_pid:
+            self.start_adaptive_pid(update_rate=update_rate)
         self.print_setpoint_and_ramp_rate()
         self.print_pid()
     #}}} 
+    # start_adaptive_pid: {{{ 
+    def start_adaptive_pid(self, update_rate: float = 1.0) -> None:
+        """
+        Start background PID updater unless frozen.
+        """
+        if self._pid_frozen:
+            print("[Controller] PID updater is frozen; not starting adaptive PID.")
+            return
+
+        if self._pid_thread is None or not self._pid_thread.is_alive():
+            self._pid_thread_stop.clear()
+            self._pid_thread = threading.Thread(
+                target=self._pid_update_loop,
+                args=(update_rate,),
+                daemon=True,
+            )
+            self._pid_thread.start()
+            print("[Controller] Background PID updater started.")
+            self._auto_updating_pid = True
+    #}}}
+    # stop_adaptive_pid: {{{ 
+    def stop_adaptive_pid(self) -> None:
+        """ Alias for stop_pid_updater() for clarity """
+        self.stop_pid_updater()
+        print("[Controller] Background PID updater stopped.")
+        self._auto_updating_pid = False
+    #}}}
     # analyze_last_ramp {{{
     def analyze_last_ramp(self, sp_threshold: float, settle_band: float):
         """
@@ -504,7 +614,6 @@ class MTFV5PID:
     
         #}}}
         return metrics
-    #}}}
     #}}}
     # get_elapsed_time_min: {{{ 
     @staticmethod
@@ -620,6 +729,7 @@ class MTFV5PID:
         title: Optional[str] = None,
         reset_clock: bool = True,
         base_filename: str = "experiment",
+        interval_s:float = 1
     ) -> None:
         """
         Start continuous logging + plotting of thermometry.
@@ -640,7 +750,7 @@ class MTFV5PID:
         self.plotter = MTFPlotter(title=title)
 
         # Start animation
-        self.plotter.start_animation(self.update_data)
+        self.plotter.start_animation(self.update_data, interval_s)
 
         print(f"Thermometry logging started. Logging to: {self.logger.filepath}")
     #}}}
@@ -685,6 +795,7 @@ class MTFV5PID:
         kp: Optional[float] = None,
         ki: Optional[float] = None,
         kd: Optional[float] = None,
+        silent:bool = False,
     ) -> None:
         if kp is not None:
             self.kp = kp
@@ -692,7 +803,8 @@ class MTFV5PID:
             self.ki = ki
         if kd is not None:
             self.kd = kd
-        self.print_pid()
+        if not silent:
+            self.print_pid()
     #}}}
     #}}}
     # auto_adjust_pid_from_metrics {{{
@@ -739,20 +851,23 @@ class MTFV5PID:
         return result
     #}}}
     # update_pid_prms: {{{ 
-    def update_pid_prms(self, temperature: float) -> None:
+    def update_pid_prms(self, temperature: float, silent:bool = False) -> None:
         """
         Set PID values based on a calibration vs temperature (°C).
         """
-        if temperature >= 100:
-            kp = -0.0109 * temperature + 21.835
-            ki = 4e-5 * temperature**2 + 0.0192 * temperature + 26.755
-            kd = 100.0
-        else:
-            kp = -0.0318 * temperature + 36.25
-            ki = 0.019 * temperature + 2.2
-            kd = 0.254 * temperature - 1.6
+                   
+        kp, ki, kd = self.pid_model.get_pid(temperature)
 
-        self.set_pid(kp, ki, kd)
+        #if temperature >= 100:
+        #    kp = -0.0109 * temperature + 21.835
+        #    #ki = 4e-5 * temperature**2 + 0.0192 * temperature + 26.755
+        #    kd = 100.0
+        #else:
+        #    kp = -0.0318 * temperature + 36.25
+        #    #ki = 0.019 * temperature + 2.2
+        #    kd = 0.254 * temperature - 1.6
+        
+        self.set_pid(kp, ki, kd, silent)
     #}}}
     # _pid_update_loop: {{{ 
     def _pid_update_loop(self, interval:float = 1) -> None:
@@ -764,7 +879,7 @@ class MTFV5PID:
         while not self._pid_thread_stop.is_set():
             try:
                 current_sp = self.setpoint
-                self.update_pid_prms(current_sp)
+                self.update_pid_prms(current_sp,silent=True)
             except Exception as e:
                 print(f'[PID updater] Error: {e}')
             time.sleep(interval)
@@ -809,8 +924,6 @@ class MTFV5PID:
     
         print("[Controller] Autotune started. Waiting for next ramp...")
     #}}}
-
-
     # stop_autotune {{{
     def stop_autotune(self):
         """

@@ -330,11 +330,17 @@ class MTFPlotter:
         #}}}
     #}}}
     # start_animation {{{
-    def start_animation(self, update_func) -> None:
+    def start_animation(
+        self, 
+        update_func, 
+        interval_s:float = 1
+    ) -> None:
+
+        interval_ms = interval_s * 1000
         self._ani = animation.FuncAnimation(
             self.fig,
             update_func,
-            interval=1000,
+            interval=interval_ms,
             cache_frame_data=False,
         )
     #}}}

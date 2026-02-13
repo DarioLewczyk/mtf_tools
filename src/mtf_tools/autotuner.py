@@ -131,14 +131,12 @@ class FurnaceAutotuner:
 
     #}}}
     # _loop: {{{ 
-
-    #}}}
     def _loop(self):
         while not self._stop_event.is_set():
             if not self.enabled:
                 time.sleep(1)
                 continue
-
+    #}}}
             # -------------------------
             # State machine
             # -------------------------

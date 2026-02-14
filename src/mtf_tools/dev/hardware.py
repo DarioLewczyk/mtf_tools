@@ -45,6 +45,8 @@ class LocalScanner:
     def run(self, idx: int, exposure_time: float, more_info=None):
         print(f"[LOCAL] Running sample {idx} for {exposure_time}s")
         return 0, f"local-uid-{idx}"
+    def abort(self):
+        print("[LOCAL] abort() called – No active scan to abort")
 #}}}
 # BeamlineScanner: {{{
 class BeamlineScanner:
@@ -52,6 +54,18 @@ class BeamlineScanner:
         self._xrun = xrun_func
     def run(self, idx: int, exposure_time: float, more_info=None):
         return self._xrun(idx, exposure_time, more_info=more_info)
+    def abort(self):
+        """ 
+        Abort the active xrun scan if supported by underlying xrun
+        """
+        try:
+            if hasattr(self._xrun, "abort"):
+                print("[BeamlineScanner] Aborting active xrun scan...")
+                self._xrun.abort()
+            else:
+                print("[BeamlineScanner] Underlying xrun has no abort()")
+        except Exception as e:
+            print(f'[BeamlineScanner] abort() failed: {e}')
 #}}}
 # FurnaceEnv: {{{
 @dataclass

@@ -520,6 +520,11 @@ class LS336Controller:
         update_rate:float = 1.0,
         mark_as_ramp:bool = True,
     ) -> None:
+        # Make sure that the mode is PID: {{{ 
+        if self.output3_mode != 1:
+            print('Changing output3 to PID control')
+            self.output3_mode = 1
+        #}}}
         # Make sure that the LS336 is outputting power: {{{ 
         if self.output_range3 != 1:
             self.output_range3 = 1
@@ -545,6 +550,18 @@ class LS336Controller:
         self.print_setpoint_and_ramp_rate()
         self.print_pid()
     #}}} 
+    # ramp_furnace_voltage: {{{ 
+    def ramp_furnace_voltage(self, voltage: float = 0.0) -> None:
+            """ 
+            Makes sure that the furnace is in manual output mode
+            and then sets the voltage.
+            """
+            if self.output3_mode != 3:
+                print('Changing output3 to manual (Open Loop) mode')
+                self.output3_mode = 3
+            self.manual_out = voltage
+
+    #}}}
     # start_adaptive_pid: {{{ 
     def start_adaptive_pid(self, update_rate: float = 1.0) -> None:
         """

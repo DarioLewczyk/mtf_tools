@@ -119,6 +119,9 @@ Located in *pid/model.py* the PID system now includes:
 	* Pause toggles
 	* Axis controls
 	* Visibility toggles
+
+![Furnace Logging Plot](./figures/Logger.png)
+
 **New: Thread‑Safe Logging Shutdown**
 * Logging can only be stopped from the main thread
 * Furnace program shutdown now respects this

@@ -9,8 +9,8 @@ from __future__ import annotations
 
 import time
 import threading
-from dataclasses import dataclass
-from typing import Optional
+from dataclasses import dataclass, field
+from typing import Optional, List
 from pathlib import Path
 
 from epics import caget, caput
@@ -23,7 +23,7 @@ from mtf_tools.temp_logging.logger import MTFLogger
 from mtf_tools.temp_logging.plotter import MTFPlotter
 from mtf_tools.pid.model import PIDModel, BlendedPIDModel, PiecewisePIDModel
 from mtf_tools.temp_controller.furnace_state import FurnaceStateDetector
-#from mtf_tools.pid.pid_controller import ExternalPIDController
+from mtf_tools.temp_logging.furnace_data import FurnaceData
 
 #}}}
 # pv_exists: {{{ 
@@ -160,17 +160,6 @@ class LS336Controller:
                 'piecewise':PiecewisePIDModel(),
         }
 
-        # ExternalPIDController:
-        #self.external_pid = ExternalPIDController(
-        #    self,
-        #    dt = 1.0, # time to update
-        #    vmin_pct=0.0,
-        #    vmax_pct = 15, # Upper limit for what V can be
-        #    use_pid_model=True,
-        #    handoff_temp=350.0,
-        #)
-
-
         self._pid_thread = None
         self._pid_thread_stop = threading.Event()
 
@@ -184,16 +173,7 @@ class LS336Controller:
 
         
         # Data arrays for plotting: {{{ 
-        self._time_data: list[float] = []
-        self._temp1_data: list[float] = []
-        self._temp2_data: list[float] = []
-        self._delta_t_data: list[float] = []
-        self._voltage_data: list[float] = []
-        self._setpoint_data: list[float] = []
-        self._delta_t_set_data: list[float] = []
-        self._kp_data: list[float] = []
-        self._ki_data: list[float] = []
-        self._kd_data: list[float] = []
+        self.data = FurnaceData()
         #}}}
         # FurnaceStateDetector: 
         self.furnace_state = FurnaceStateDetector(self)
@@ -218,46 +198,6 @@ class LS336Controller:
         self.input_d_units = "k" if self._mode == 0 else "c"
 
     # --- Properties: logging data accessors ---
-    # Logging Properties: {{{ 
-    @property
-    def time_data(self) -> list[float]:
-        return self._time_data
-
-    @property
-    def thermocouple_c_data(self) -> list[float]:
-        return self._temp1_data
-
-    @property
-    def thermocouple_d_data(self) -> list[float]:
-        return self._temp2_data
-    @property
-    def voltage_data(self) -> list[float]:
-        return self._voltage_data
-
-    @property
-    def setpoint_data(self) -> list[float]:
-        return self._setpoint_data
-
-    @property
-    def kp_data(self) -> list[float]:
-        return self._kp_data
-
-    @property
-    def ki_data(self) -> list[float]:
-        return self._ki_data
-
-    @property
-    def kd_data(self) -> list[float]:
-        return self._kd_data
-
-    @property
-    def delta_t_data(self) -> list[float]:
-        return self._delta_t_data
-
-    @property
-    def delta_t_set_data(self) -> list[float]:
-        return self._delta_t_set_data
-    #}}} 
     # --- PSU Properties: --- {{{  
     @property
     def pctv(self) -> float:
@@ -649,14 +589,14 @@ class LS336Controller:
         Analyze the most recent ramp based on setpoint and TC C data.
         Returns a metrics dict or None if analysis is not possible.
         """
-        times = self._time_data
-        temps = self._temp1_data
-        sps = self._setpoint_data
+        times = self.data.time
+        temps = self.data.temp_c
+        sps = self.data.sp
     
         if len(times) < 20:
             print("[Autotune] Not enough data to analyze ramp.")
             return None
-    
+   
         # Find ramp start: 
         #   first point where setpoint changes 
         #                   by >= sp_threshold
@@ -742,108 +682,42 @@ class LS336Controller:
         """  return the difference in time in minutes """
         return (t1 - t0) / 60.0
     #}}} 
-    # _fetch_data: {{{ 
-    def _fetch_data(self):
-        """
-        Collect all live furnace data and compute derived quantities.
-
-        Returns:
-            current_time (min)
-            temp1 (°C)  - TC C
-            temp2 (°C)  - TC D
-            delta_t (°C) - TC_C − TC_D
-            setpoint (°C)
-            delta_t_set (°C) - TC_C − Setpoint
-            voltage (V): 
-            kp, ki, kd
-        """
-        # collecting data: {{{ 
-        current_time = self.get_elapsed_time_min(self._t0, time.time())
-
-        temp1 = self.temperature_c_degc
-        temp2 = self.temperature_d_degc
-        setpoint = self.setpoint
-
-        delta_t = temp1 - temp2
-        delta_t_set = temp1 - setpoint
-
-        voltage = self.voltage
-
-        kp = self.kp
-        ki = self.ki
-        kd = self.kd
-        #}}}
-        #  return statement: {{{ 
-        return (
-            current_time,
-            temp1,
-            temp2,
-            delta_t,
-            voltage,
-            setpoint,
-            delta_t_set,
-            kp,
-            ki,
-            kd,
-        )
-        #}}}
-    #}}}
     # _clear_log: {{{ 
     def _clear_log(self) -> None:
-        self._time_data.clear()
-        self._temp1_data.clear()
-        self._temp2_data.clear()
-        self._delta_t_data.clear()
-        self._voltage_data.clear()
-        self._setpoint_data.clear()
-        self._delta_t_set_data.clear()
-        self._kp_data.clear()
-        self._ki_data.clear()
-        self._kd_data.clear()
+        self.data = FurnaceData()
     #}}}
     # _append_data: {{{ 
-    def _append_data(
-        self,
-        current_time: float,
-        temp1: float,
-        temp2: float,
-        delta_t: float,
-        voltage: float,
-        setpoint: float,
-        delta_t_set: float,
-        kp: float,
-        ki: float,
-        kd: float,
-    ) -> None:
-        # append data: {{{ 
-        self._time_data.append(current_time)
-        self._temp1_data.append(temp1)
-        self._temp2_data.append(temp2)
-        self._delta_t_data.append(delta_t)
-        self._setpoint_data.append(setpoint)
-        self._delta_t_set_data.append(delta_t_set)
-        self._voltage_data.append(voltage)
-        self._kp_data.append(kp)
-        self._ki_data.append(ki)
-        self._kd_data.append(kd)
+    def _append_data(self) -> None:
+        d = self.data
+        # Live Reads: {{{ 
+        temp_c = self.temperature_c_degc
+        temp_d = self.temperature_d_degc
+        sp     = self.setpoint
+        pctv   = self.pctv
+        volt   = self.voltage
+        kp     = self.kp
+        ki     = self.ki
+        kd     = self.kd
         #}}}
-        # If the log is running, add to the log: {{{ 
+        # Calculate: {{{ 
+        delta_c_d  = temp_c - temp_d
+        delta_c_sp = temp_c - sp
+        delta_d_sp = temp_d - sp
+        #}}}
+        t = self.get_elapsed_time_min(self._t0, time.time())
+
+        # use dataclass append (autorounding)
+        d.append(
+            t,
+            temp_c, temp_d, sp,
+            delta_c_d, delta_c_sp, delta_d_sp,
+            pctv, volt, kp, ki, kd
+        )
+        
         if self.logger is not None:
-            self.logger.log(
-                [
-                    current_time,
-                    temp1,
-                    temp2,
-                    delta_t,
-                    voltage,
-                    setpoint,
-                    delta_t_set,
-                    kp,
-                    ki,
-                    kd,
-                ]
-            )
-        #}}} 
+            self.logger.log_current_point()
+       
+    #}}}
     #  log_thermometry: {{{ 
     def log_thermometry(
         self,
@@ -865,10 +739,14 @@ class LS336Controller:
         self._clear_log()
 
         # Create logger with unique timestamped filename
-        self.logger = MTFLogger(base_filename=base_filename, dest=self._log_dest)
+        self.logger = MTFLogger(
+            base_filename=base_filename,
+            dest=self._log_dest,
+            data=self.data
+        ) 
 
         # Create plotter
-        self.plotter = MTFPlotter(title=title)
+        self.plotter = MTFPlotter(data=self.data, title=title)
 
         # Start animation
         self.plotter.start_animation(self.update_data, interval_s)
@@ -877,37 +755,37 @@ class LS336Controller:
     #}}}
     # update_data: {{{  
     def update_data(self, i: int) -> None:
-        data = self._fetch_data()
-        self._append_data(*data)
-        # if there is a plotter, update the data: {{{ 
+        self._append_data()
         if self.plotter is not None:
-            self.plotter.update(
-                self._time_data,
-                self._temp1_data,
-                self._temp2_data,
-                self._delta_t_data, 
-                self._setpoint_data,
-                self._delta_t_set_data,
-                self._voltage_data, 
-                self._kp_data,
-                self._ki_data,
-                self._kd_data,
-            )
-        #}}}
+            self.plotter.update()
     #}}}
     # stop_logging: {{{  
     def stop_logging(self) -> None:
         """
         Stop logging and close resources.
+        Save the plot before exiting
         """
+        # Save plot before closing
+        if self.plotter is not None and self.logger is not None:
+            # Use title or fallback
+            title = self.plotter.fig._suptitle.get_text() if self.plotter.fig._suptitle else "plot"
+            safe_title = title.replace(" ", "_").replace("/", "_")
+    
+            # Save next to the CSV
+            plot_path = self.logger.filepath.with_suffix(".png").parent / f"{safe_title}.png"
+            self.plotter.save(str(plot_path))
+    
+        # Close plotter
         if self.plotter is not None:
             self.plotter.close()
-            self.plotter = None
+        self.plotter = None
 
+        # Close logger
         if self.logger is not None:
             self.logger.close()
             print(f"Logging stopped and file closed: {self.logger.filepath}")
             self.logger = None
+    
         self.stop_pid_updater()
     #}}}
     # set_pid: {{{ 

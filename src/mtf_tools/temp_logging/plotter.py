@@ -11,6 +11,8 @@ import matplotlib.pyplot as plt
 import matplotlib.animation as animation
 from matplotlib.widgets import CheckButtons, TextBox
 from typing import Sequence
+
+from mtf_tools.temp_logging.furnace_data import FurnaceData
 #}}}
 # MTFPlotter: {{{
 class MTFPlotter:
@@ -128,9 +130,34 @@ class MTFPlotter:
         self.pause_flags[key] = not self.pause_flags[key]
     #}}}
 
+    # _update_readback: {{{ 
+    def _update_readback(
+        self,
+        tc, td,
+        dt_c_sp, dt_d_sp,
+        p, i, d,
+        pct_out, voltage
+    ):
+        text = (
+            f"TC:        {tc:7.3f} °C\n"
+            f"TD:        {td:7.3f} °C\n"
+            f"ΔT(C-SP):  {dt_c_sp:7.3f} °C\n"
+            f"ΔT(D-SP):  {dt_d_sp:7.3f} °C\n"
+            "\n"
+            f"P:         {p:7.1f}\n"
+            f"I:         {i:7.1f}\n"
+            f"D:         {d:7.1f}\n"
+            "\n"
+            f"% Out:     {pct_out:7.2f} %\n"
+            f"Voltage:   {voltage:7.2f} V\n"
+        )
+        self.readback_text.set_text(text)
+    #}}}
+
     #}}}
     # __init__ {{{
-    def __init__(self, title: str | None = None) -> None:
+    def __init__(self, data:FurnaceData = None, title: str | None = None) -> None:
+        self.data = data
         # Figure {{{
         self.fig, self.axes = plt.subplots(
             4, 1, figsize=(10, 10), sharex=True
@@ -239,9 +266,12 @@ class MTFPlotter:
         # Visibility toggles {{{
         self.show_temp_c = True
         self.show_temp_d = True
+
         self.show_dt_cd = True
         self.show_dt_csp = True
+        self.show_dt_dsp = True
 
+        #  Normal Temp Plot Visibility Toggles: {{{ 
         ax_temp_vis = self.fig.add_axes([0.82, 0.88, 0.12, 0.10])
         self.temp_vis = CheckButtons(
             ax_temp_vis,
@@ -257,22 +287,26 @@ class MTFPlotter:
      
         self.temp_vis.on_clicked(_toggle_temp)
         self._widget_axes.append(ax_temp_vis)
-
-        ax_dt_vis = self.fig.add_axes([0.82, 0.54, 0.12, 0.10])
+        #}}}
+        # ∆T Plot Visibility Toggles: {{{ 
+        ax_dt_vis = self.fig.add_axes([0.82, 0.64, 0.12, 0.10])
         self.dt_vis = CheckButtons(
             ax_dt_vis,
-            ["ΔT(C-D)", "ΔT(C-SP)"],
-            [True, True]
+            ["ΔT(C-D)", "ΔT(C-SP)", "ΔT(D-SP)"],
+            [True, True, True],
         )
-     
         def _toggle_dt(label):
             if label == "ΔT(C-D)":
                 self.show_dt_cd = not self.show_dt_cd
             elif label == "ΔT(C-SP)":
                 self.show_dt_csp = not self.show_dt_csp
+            elif label == "ΔT(D-SP)":
+                self.show_dt_dsp = not self.show_dt_dsp
+ 
      
         self.dt_vis.on_clicked(_toggle_dt)
         self._widget_axes.append(ax_dt_vis)
+        #}}}
 
 
 
@@ -328,6 +362,18 @@ class MTFPlotter:
         )
         #}}}
         #}}}
+        # Readback Panel (right side): {{{ 
+        self.ax_readback = self.fig.add_axes([0.80, 0.05, 0.18, 0.40])
+        self.ax_readback.set_xticks([])
+        self.ax_readback.set_yticks([])
+        self.ax_readback.set_frame_on(False)
+
+        self.readback_text = self.ax_readback.text(
+            0.0, 1.0, "", va="top", ha="left",
+            fontsize=10, family="monospace"
+        )
+        self._widget_axes.append(self.ax_readback)
+        #}}}
     #}}}
     # start_animation {{{
     def start_animation(
@@ -345,19 +391,27 @@ class MTFPlotter:
         )
     #}}}
     # update {{{
-    def update(
-        self,
-        time_data: Sequence[float],
-        t1: Sequence[float],
-        t2: Sequence[float],
-        dt: Sequence[float],
-        sp: Sequence[float],
-        dt_set: Sequence[float],
-        voltage: Sequence[float],
-        kp: Sequence[float],
-        ki: Sequence[float],
-        kd: Sequence[float],
-    ) -> None:
+    def update(self) -> None: 
+        d = self.data
+        last = d.last()
+    
+        # If no data yet, skip readback and plotting
+        if last is None:
+            return
+    
+        time = d.time
+        temp_c = d.temp_c
+        temp_d = d.temp_d
+        sp = d.sp
+    
+        delta_c_d  = d.delta_c_d
+        delta_c_sp = d.delta_c_sp
+        delta_d_sp = d.delta_d_sp
+    
+        voltage = d.voltage
+        kp = d.kp
+        ki = d.ki
+        kd = d.kd
 
         # Temperature {{{
         # ACTIVE CASE {{{
@@ -368,20 +422,20 @@ class MTFPlotter:
 
             if self.show_temp_c:
                 self.temp_line_c, = self.ax_temp.plot(
-                    time_data, t1, label="TC C"
+                    time, temp_c, label="TC C"
                 )
             else:
                 self.temp_line_c = None
 
             if self.show_temp_d:
                 self.temp_line_d, = self.ax_temp.plot(
-                    time_data, t2, label="TC D"
+                    time, temp_d, label="TC D"
                 )
             else:
                 self.temp_line_d = None
 
             self.temp_line_sp, = self.ax_temp.plot(
-                time_data, sp, label="Setpoint", linestyle="--"
+                time, sp, label="Setpoint", linestyle="--"
             )
 
             self.ax_temp.set_ylabel("Temperature (°C)")
@@ -391,10 +445,10 @@ class MTFPlotter:
         # PAUSE CASE {{{
         else:
             if self.show_temp_c and self.temp_line_c:
-                self.temp_line_c.set_data(time_data, t1)
+                self.temp_line_c.set_data(time,temp_c)
             if self.show_temp_d and self.temp_line_d:
-                self.temp_line_d.set_data(time_data, t2)
-            self.temp_line_sp.set_data(time_data, sp)
+                self.temp_line_d.set_data(time,temp_d)
+            self.temp_line_sp.set_data(time, sp)
         #}}}
         #}}}
         # ΔT {{{
@@ -404,21 +458,31 @@ class MTFPlotter:
             if self.freeze_x:
                 self._freeze_x_axis(self.ax_delta)
             self.ax_delta.axhline(0.0, color="black", linestyle=":", linewidth=1)
-
+            # ∆T (C to D): {{{ 
             if self.show_dt_cd:
                 self.dt_line_cd, = self.ax_delta.plot(
-                    time_data, dt, label="ΔT (C-D)"
+                    time, delta_c_d, label="ΔT (C-D)"
                 )
             else:
                 self.dt_line_cd = None
-
+            #}}}
+            # ∆T (C to SP): {{{ 
             if self.show_dt_csp:
                 self.dt_line_csp, = self.ax_delta.plot(
-                    time_data, dt_set, label="ΔT (C-SP)"
+                    time, delta_c_sp, label="ΔT (C-SP)"
                 )
             else:
                 self.dt_line_csp = None
+            #}}}
+            # ∆T (D to SP): {{{ 
+            if self.show_dt_dsp:
+                self.dt_line_dsp, = self.ax_delta.plot(
+                    time, delta_d_sp, label="ΔT (D-SP)"
+                )
+            else:
+                self.dt_line_dsp = None
 
+            #}}}
             self.ax_delta.set_ylabel("ΔT (°C)")
             self.ax_delta.legend(loc="upper left")
         #}}}
@@ -426,9 +490,12 @@ class MTFPlotter:
         # PAUSE CASE {{{
         else:
             if self.show_dt_cd and self.dt_line_cd:
-                self.dt_line_cd.set_data(time_data, dt)
+                self.dt_line_cd.set_data(time, delta_c_d)
             if self.show_dt_csp and self.dt_line_csp:
-                self.dt_line_csp.set_data(time_data, dt_set)
+                self.dt_line_csp.set_data(time, delta_c_sp)
+            if self.show_dt_dsp and self.dt_line_dsp:
+                self.dt_line_dsp.set_data(time, delta_d_sp)
+
         #}}}
         #}}}
         # Voltage {{{
@@ -439,7 +506,7 @@ class MTFPlotter:
                 self._freeze_x_axis(self.ax_voltage)
 
             self.voltage_line, = self.ax_voltage.plot(
-                time_data, voltage, label="Voltage", color="tab:purple"
+                time, voltage, label="Voltage", color="tab:purple"
             )
 
             self.ax_voltage.set_ylabel("Voltage (V)")
@@ -448,7 +515,7 @@ class MTFPlotter:
 
         # PAUSE CASE {{{
         else:
-            self.voltage_line.set_data(time_data, voltage)
+            self.voltage_line.set_data(time, voltage)
         #}}}
         #}}}
         # PID {{{
@@ -459,13 +526,13 @@ class MTFPlotter:
                 self._freeze_x_axis(self.ax_pid)
 
             self.pid_line_p, = self.ax_pid.plot(
-                time_data, kp, color="tab:red"
+                time, kp, color="tab:red"
             )
             self.pid_line_i, = self.ax_pid_i.plot(
-                time_data, ki, color="tab:blue"
+                time, ki, color="tab:blue"
             )
             self.pid_line_d, = self.ax_pid_d.plot(
-                time_data, kd, color="tab:green"
+                time, kd, color="tab:green"
             )
 
             self.ax_pid.set_ylabel("kP", color="tab:red")
@@ -493,19 +560,46 @@ class MTFPlotter:
 
         # PAUSE CASE {{{
         else:
-            self.pid_line_p.set_data(time_data, kp)
-            self.pid_line_i.set_data(time_data, ki)
-            self.pid_line_d.set_data(time_data, kd)
+            self.pid_line_p.set_data(time, kp)
+            self.pid_line_i.set_data(time, ki)
+            self.pid_line_d.set_data(time, kd)
         #}}}
+        #}}}
+        # Update Readback Panel: {{{  
+        if last is not None: 
+            self._update_readback(
+                last["temp_c"],
+                last["temp_d"],
+                last["delta_c_sp"],
+                last["delta_d_sp"],
+                last["kp"],
+                last["ki"],
+                last["kd"],
+                last["pct_v"],
+                last["voltage"],
+            )
+            
+
         #}}}
         # Raise widgets {{{
         self._raise_widget_axes()
         #}}}
+
         self.fig.canvas.draw_idle()
     #}}}
     # close {{{
     def close(self) -> None:
         plt.close(self.fig)
+    #}}}
+    # save: {{{ 
+    def save(self, filepath: str) -> None:
+        """Save the current figure to the given filepath."""
+        try:
+            self.fig.savefig(filepath, dpi=150, bbox_inches="tight")
+            print(f"Saved plot to: {filepath}")
+        except Exception as e:
+            print(f"[Plotter] Failed to save plot: {e}")
+
     #}}}
 #}}}
 

@@ -14,6 +14,8 @@ from pathlib import Path
 from queue import Queue, Empty
 from threading import Thread, Event
 from typing import Iterable, List, Any
+
+from mtf_tools.temp_logging.furnace_data import FurnaceData
 #}}}
 
 # MTFLogger: {{{ 
@@ -32,9 +34,11 @@ class MTFLogger:
         base_filename: str = "experiment",
         dest: str | Path | None = None,
         flush_interval: float = 2.0,
+        data:FurnaceData = None, 
     ) -> None:
         self.dest = Path(dest) if dest is not None else Path.cwd()
         self.dest.mkdir(parents=True, exist_ok=True)
+        self.data = data
 
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         fname = f"{base_filename}_{timestamp}.csv"
@@ -48,20 +52,20 @@ class MTFLogger:
         # Open file + write header: {{{ 
         self._file = self.filepath.open("w", newline="")
         self._writer = csv.writer(self._file)
-        self._writer.writerow(
-            [
-                "Time_min",
-                "TC_C_degC",
-                "TC_D_degC",
-                "Delta_T_C_minus_D_degC",
-                "voltage",
-                "Setpoint_degC",
-                "Delta_T_C_minus_SP_degC",
-                "kP",
-                "kI",
-                "kD",
-            ]
-        )
+        self._writer.writerow([
+            "Time_min",
+            "TC_C_degC",
+            "TC_D_degC",
+            "Delta_C_D_degC",
+            "Voltage_V",
+            "Setpoint_degC",
+            "Delta_C_SP_degC",
+            "Delta_D_SP_degC",   
+            "kP",
+            "kI",
+            "kD",
+        ])
+
         self._file.flush()
         #}}} 
         # Background flush thread: {{{ 
@@ -70,10 +74,29 @@ class MTFLogger:
         #}}}
 
     #}}}
-    # log: {{{ 
-    def log(self, row: Iterable[Any]) -> None:
-        """Queue a row to be written to CSV."""
-        self._queue.put(list(row))
+    # log_current_point:  {{{ 
+    def log_current_point(self):
+        d = self.data
+        last = d.last()
+        if last is None:
+            return
+    
+        row = [
+            last["time"],
+            last["temp_c"],
+            last["temp_d"],
+            last["delta_c_d"],
+            last["voltage"],
+            last["sp"],
+            last["delta_c_sp"],
+            last["delta_d_sp"],
+            last["kp"],
+            last["ki"],
+            last["kd"],
+        ]
+
+        self._queue.put(row)
+
     #}}}
     # _flusher: {{{ 
     def _flusher(self) -> None:

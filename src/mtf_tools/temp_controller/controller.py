@@ -21,7 +21,9 @@ from mtf_tools.temp_controller.utils import k_to_c, c_to_k
 from mtf_tools.temp_controller.config import FurnaceLimits, FurnaceConstants
 from mtf_tools.temp_logging.logger import MTFLogger
 from mtf_tools.temp_logging.plotter import MTFPlotter
-from mtf_tools.pid.model import PIDModel
+from mtf_tools.pid.model import PIDModel, BlendedPIDModel, PiecewisePIDModel
+from mtf_tools.temp_controller.furnace_state import FurnaceStateDetector
+#from mtf_tools.pid.pid_controller import ExternalPIDController
 
 #}}}
 # pv_exists: {{{ 
@@ -48,7 +50,7 @@ class PV:
         if self.write is None:
             raise RuntimeError(f"PV {self.read} is read-only")
         caput(self.write, value)
-        time.sleep(0.01)
+        time.sleep(0.02)
         return self.get()
 #}}}
 # NullPV: {{{ 
@@ -150,9 +152,23 @@ class LS336Controller:
         # Initialize the current_ramp_target
         self.current_ramp_target = None
 
-        # PIDModel
-        
-        self.pid_model = PIDModel()
+        # PIDModel 
+        #self.pid_model = PIDModel()
+        self.pid_models = {
+                'polynomial': PIDModel(),
+                'blended':BlendedPIDModel(),
+                'piecewise':PiecewisePIDModel(),
+        }
+
+        # ExternalPIDController:
+        #self.external_pid = ExternalPIDController(
+        #    self,
+        #    dt = 1.0, # time to update
+        #    vmin_pct=0.0,
+        #    vmax_pct = 15, # Upper limit for what V can be
+        #    use_pid_model=True,
+        #    handoff_temp=350.0,
+        #)
 
 
         self._pid_thread = None
@@ -179,7 +195,8 @@ class LS336Controller:
         self._ki_data: list[float] = []
         self._kd_data: list[float] = []
         #}}}
-
+        # FurnaceStateDetector: 
+        self.furnace_state = FurnaceStateDetector(self)
         # Initial reads {{{
         self._temperature_c = self.pvs.chan_c_temp.get()
         self._temperature_d = self.pvs.chan_d_temp.get()
@@ -519,16 +536,53 @@ class LS336Controller:
         start_adaptive_pid:bool = True,
         update_rate:float = 1.0,
         mark_as_ramp:bool = True,
+        #use_external_pid: bool = False, 
+        #external_pid_max_temp: float = 350.0,
     ) -> None:
-        # Make sure that the mode is PID: {{{ 
-        if self.output3_mode != 1:
-            print('Changing output3 to PID control')
-            self.output3_mode = 1
-        #}}}
+        """ 
+        If use_external_pid is True and setpoint <= 
+        external_pid_max_temp, use Python-side PID in manual
+        mode with internal ramping
+
+        Otherwise, use LS336 PID as before
+        """
+        #self.external_pid.handoff_temp = external_pid_max_temp
         # Make sure that the LS336 is outputting power: {{{ 
         if self.output_range3 != 1:
             self.output_range3 = 1
             print('[CONTROLLER] Enabling Out3 Range')
+        #}}}
+        # PYTHON PID: {{{ 
+        #if (use_external_pid 
+        #    and setpoint is not None 
+        #    and setpoint <= external_pid_max_temp
+        #):
+        #    # External PID path
+        #    current_T = self.temperature_c_degc
+        #    if ramp_rate is None or ramp_rate <= 0:
+        #        # Just hold at setpoint
+        #        self.external_pid.dt = update_rate
+        #        self.external_pid.start_hold(setpoint)
+        #    else:
+        #        # Ramp from current_T → setpoint at ramp_rate
+        #        self.external_pid.dt = update_rate
+        #        self.external_pid.start_ramp(
+        #            start_c=current_T,
+        #            target_c=setpoint,
+        #            ramp_rate_c_per_min=ramp_rate,
+        #        )
+        ##    # Do NOT start adaptive PID here; LS336 is in manual mode
+        #    self.current_ramp_target = setpoint if mark_as_ramp else None
+        #    print(
+        #        f"[Controller] Using external PID: ramp {current_T:.2f} → {setpoint:.2f} "
+        #        f"at {ramp_rate} °C/min (manual mode)."
+        #    )
+        #    return
+        #}}}
+        # Make sure that the mode is PID: {{{ 
+        if self.output3_mode != 1:
+            print('Changing output3 to PID control')
+            self.output3_mode = 1
         #}}}
         # Store the target setpoint for ramp detection
         if mark_as_ramp:
@@ -922,34 +976,39 @@ class LS336Controller:
         """
         Set PID values based on a calibration vs temperature (°C).
         """
-                   
-        kp, ki, kd = self.pid_model.get_pid(temperature)
-
-        #if temperature >= 100:
-        #    kp = -0.0109 * temperature + 21.835
-        #    #ki = 4e-5 * temperature**2 + 0.0192 * temperature + 26.755
-        #    kd = 100.0
-        #else:
-        #    kp = -0.0318 * temperature + 36.25
-        #    #ki = 0.019 * temperature + 2.2
-        #    kd = 0.254 * temperature - 1.6
+        # Determine which PID mode to use
+        protocol = getattr(self, "current_protocol", None)
+        if protocol is None:
+            pid_mode = "polynomial"
+        else:
+            pid_mode = getattr(protocol, "pid_mode", "polynomial")
+    
+        # Manual mode → do nothing
+        if pid_mode == "manual":
+            return
+    
+        # Select PID model
+        pid_model = self.pid_models.get(pid_mode)
+        if pid_model is None:
+            print(f"[Controller] Unknown PID mode '{pid_mode}', using polynomial.")
+            pid_model = self.pid_models["polynomial"]
+    
+        # Compute PID
+        kp, ki, kd = pid_model.get_pid(temperature)
+               
         
         self.set_pid(kp, ki, kd, silent)
     #}}}
     # _pid_update_loop: {{{ 
-    def _pid_update_loop(self, interval:float = 1) -> None:
-        """ 
-        Background loop that updates PID parameters based on 
-        the current setpoint RBV 
-        Runs until the stop event is set
-        """
+    def _pid_update_loop(self, update_rate):
         while not self._pid_thread_stop.is_set():
             try:
-                current_sp = self.setpoint
-                self.update_pid_prms(current_sp,silent=True)
+                T = self.temperature_c_degc
+                self.update_pid_prms(T)
             except Exception as e:
-                print(f'[PID updater] Error: {e}')
-            time.sleep(interval)
+                print(f"[Controller] PID update error: {e}")
+            time.sleep(update_rate)
+    
     #}}}
     # stop_pid_updater: {{{ 
     def stop_pid_updater(self) -> None:
@@ -1009,7 +1068,109 @@ class LS336Controller:
     
         print("[Controller] Autotune stopped. Adaptive PID remains OFF until restarted.")
     #}}}
-
+    # run_pid_diagnostics: {{{ 
+    def run_pid_diagnostics(
+        self,
+        interval_s: float = 1.0,
+        window_s: float = 10.0,
+        max_iterations: int = None
+    ):
+        """
+        Live diagnostic print loop for manual PID tuning.
+        No plotting, no Utils — pure numerical introspection.
+    
+        Prints:
+            - T, SP, error
+            - dT/dt over window
+            - d(ΔT)/dt
+            - integral(error)
+            - derivative(error)
+            - estimated ramp slope
+            - PID contributions (P, I, D terms)
+    
+        Args:
+            interval_s: how often to print
+            window_s: time window for derivative/integral calculations
+            max_iterations: optional limit for loop count
+        """
+        print("\n[Diagnostics] Starting PID diagnostic loop...")
+        print(f"  interval = {interval_s}s, window = {window_s}s\n")
+    
+        # Local buffers
+        times = []
+        temps = []
+        deltas = []
+        errors = []
+    
+        it = 0
+        t_start = time.time()
+    
+        while True:
+            now = time.time()
+            t_min = (now - t_start) / 60.0
+    
+            T = self.temperature_c_degc
+            Td = self.temperature_d_degc
+            SP = self.setpoint
+            err = SP - T
+            dT = T - Td
+    
+            # Append to buffers
+            times.append(now)
+            temps.append(T)
+            deltas.append(dT)
+            errors.append(err)
+    
+            # Trim window
+            while times and (now - times[0]) > window_s:
+                times.pop(0)
+                temps.pop(0)
+                deltas.pop(0)
+                errors.pop(0)
+    
+            # Compute metrics only if enough data
+            if len(times) >= 2:
+                dt_min = (times[-1] - times[0]) / 60.0
+    
+                dTdt = (temps[-1] - temps[0]) / dt_min if dt_min > 0 else 0.0
+                dDdt = (deltas[-1] - deltas[0]) / dt_min if dt_min > 0 else 0.0
+    
+                # Integral of error (approx)
+                err_int = sum(errors) * (dt_min / len(errors))
+    
+                # Derivative of error
+                err_der = (errors[-1] - errors[0]) / dt_min if dt_min > 0 else 0.0
+    
+                # PID contributions
+                P_term = self.kp * err
+                I_term = self.ki * err_int
+                D_term = self.kd * err_der
+    
+                # Estimated ramp slope (same as dT/dt but named)
+                ramp_slope = dTdt
+    
+            else:
+                dTdt = dDdt = err_int = err_der = P_term = I_term = D_term = ramp_slope = 0.0
+    
+            # Print block
+            print(
+                f"[t={t_min:6.2f} min]  "
+                f"T={T:7.3f}°C  SP={SP:7.3f}°C  err={err:7.3f}  "
+                f"dT/dt={dTdt:7.3f} °C/min  dΔT/dt={dDdt:7.3f} °C/min\n"
+                f"    err_int={err_int:7.3f}  err_der={err_der:7.3f}\n"
+                f"    PID terms:  P={P_term:7.3f}  I={I_term:7.3f}  D={D_term:7.3f}\n"
+                f"    ramp_slope={ramp_slope:7.3f} °C/min  voltage={self.voltage:6.3f} V\n"
+                f"    kp={self.kp:6.3f}  ki={self.ki:6.3f}  kd={self.kd:6.3f}\n"
+            )
+    
+            it += 1
+            if max_iterations and it >= max_iterations:
+                print("[Diagnostics] Finished.")
+                break
+    
+            time.sleep(interval_s)
+    
+    #}}}
     #  context_manager: {{{ 
 
     def __enter__(self) -> "MTFV5PID":

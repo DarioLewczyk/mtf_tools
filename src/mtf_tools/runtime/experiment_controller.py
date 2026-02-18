@@ -252,7 +252,10 @@ class MTFExperimentController:
 
     # --- Furnace program -------
     # run_furnace_async: {{{ 
-    def run_furnace_async(self, *args, **kwargs):
+    def run_furnace_async(self, 
+        protocol: ExperimentProtocol,
+        *args, **kwargs
+    ):
         """
         Run furnace_collection in a background thread so the REPL stays usable.
         """
@@ -267,7 +270,7 @@ class MTFExperimentController:
         # Start the Experiment: {{{ 
         t = threading.Thread(
             target=self._furnace_collection_wrapper,
-            args=args,
+            args=(protocol, *args),
             kwargs=kwargs,
             daemon=True
         )
@@ -281,26 +284,25 @@ class MTFExperimentController:
         print("[MTF] Stop requested.")
         self._stop_furnace_event.set()
     
-        # Abort any running scan safely
         try:
             print("[MTF] Aborting Scan (if stuck)")
-            self.env.scanner.abort() 
+            self.env.scanner.abort()
         except Exception:
             pass
     
-        # Wait for the thread to exit
         if self._furnace_thread and self._furnace_thread.is_alive():
             self._furnace_thread.join(timeout=2.0)
-    
+     
         print("[MTF] Furnace program stopped.")
-
-        
-        
+      
     #}}}
     # _furnace_collection_wrapper: {{{ 
-    def _furnace_collection_wrapper(self, *args, **kwargs):
+    def _furnace_collection_wrapper(self, 
+        protocol:ExperimentProtocol,
+        *args, **kwargs
+    ):
         try:
-            self.furnace_collection(*args, **kwargs)
+            self.furnace_collection(*args, protocol = protocol, **kwargs)
         except Exception as e:
             print(f"[MTF] Furnace program error: {e}")
         finally:
@@ -327,10 +329,11 @@ class MTFExperimentController:
         ramp_rates = protocol.ramp_rates
         hold_times = protocol.hold_times
         self.dark.dark_window = protocol.dark_window
+        self.ctrl.current_protocol = protocol
         #}}} 
         #  SAFETY SET FURNACE TO JUST ABOVE 25 C for start{{{ 
         self.ctrl.ramp_furnace(
-                setpoint=25.1, 
+                setpoint=self.ctrl.temperature_c_degc, 
                 ramp_rate=1000, 
                 start_adaptive_pid=False,
                 mark_as_ramp=False,
@@ -379,6 +382,7 @@ class MTFExperimentController:
 
 
         # Start adaptive PID explicitly
+        
         self.ctrl.start_adaptive_pid(update_rate=protocol.pid_update_rate)
         #}}}  
         # Experiment Loop: {{{ 
@@ -401,15 +405,34 @@ class MTFExperimentController:
                 ramp_rate=rr, 
                 start_adaptive_pid=False
             ) 
+            self.ctrl.furnace_state.start_ramp(sp)
             #}}}
             # Ramp Loop: {{{ 
             ramp_start = time.time()
             ramp_counter = 0
             #while self.ctrl.get_elapsed_time_min(ramp_start, time.time()) < ramp_time_min:
-            while (
-                not self._stop_furnace_event.is_set()
-                and self.ctrl.furnace_autotuner.is_ramping(protocol)
-            ):
+            min_ramp_time = ramp_time_min * 0.8 # 80% of expected time
+
+            while not self._stop_furnace_event.is_set():
+                elapsed = self.ctrl.get_elapsed_time_min(ramp_start, time.time())
+                # guardrails for the auto detection: {{{ 
+                if not protocol.use_auto_ramp_detection:
+                    if elapsed >= ramp_time_min:
+                        print(f'[MTF] Ramp complete (waited expected time {ramp_time_min:.2f} min)')
+                        break
+                else:
+                    if elapsed < min_ramp_time:
+                        still_ramping = True
+                    else:
+                        # After the min time has passed, allow auto detection
+                        still_ramping = self.ctrl.furnace_state.is_ramping(protocol)
+                    if not still_ramping:
+                        print(f'[MTF] Ramp complete (passed guardrail {min_ramp_time:.2f} min)')
+                        break
+                    if elapsed > ramp_time_min * 1.5 and still_ramping:
+                        print('[MTF] Auto ramp detection failed -> switching to time based')
+                        protocol.use_auto_ramp_detection = False
+                #}}}
                 # dark logic: {{{ 
                 if protocol.darks_during_ramp:
                     dark_uid = self.dark.get_dark_uid(protocol.exposure_time)
@@ -430,11 +453,7 @@ class MTFExperimentController:
                 time.sleep(protocol.delay_between_measurements)
 
                 #  Stall detection: {{{ 
-                if self.ctrl.furnace_autotuner.is_stalled(
-                        min_progress=protocol.stall_min_progress,
-                        far_band=protocol.stall_far_band,
-                        stall_time=protocol.stall_time,
-                ):
+                if self.ctrl.furnace_state.is_stalled(protocol):
                     print(f'[WARNING] Furnace appears stalled before {sp} C')
                     break
                 #}}}
@@ -446,11 +465,17 @@ class MTFExperimentController:
             settle_start = time.time()
 
             settle_start_temp = self.temperature_c
-            if not self.ctrl.furnace_autotuner.is_stalled():
-                while (
-                    not self.ctrl.furnace_autotuner.is_settled(protocol)
-                    and self.ctrl.get_elapsed_time_min(settle_start,time.time()) < 10
-                ):
+            if not self.ctrl.furnace_state.is_stalled(protocol):
+                while not self._stop_furnace_event.is_set():
+                    elapsed = self.ctrl.get_elapsed_time_min(settle_start, time.time())
+                    if elapsed >= 10:
+                        print('[MTF] Waited limit (10 min) to settle, going to hold')
+                        break
+                    if protocol.use_auto_settle_detection:
+                        if self.ctrl.furnace_state.is_settled(protocol):
+                            settle = protocol.settle_band
+                            print(f'[MTF] Furnace has successfully settled within ± {settle} C')
+                            break     
                     #  Dark Logic: {{{ 
                     if (
                         protocol.darks_during_hold 
@@ -538,6 +563,7 @@ class MTFExperimentController:
 
         # Stop adaptive PID + logging and ramp furnace to 0
         self.end.cleanup()
+        self.ctrl.stop_logging()
         #self.ctrl.stop_adaptive_pid()
         #self.ctrl.stop_logging() 
         #}}}

@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+import threading
 from mtf_tools.temp_controller.controller import LS336Controller
 from mtf_tools.shutter.shutter_controller import ShutterController
 
@@ -15,12 +16,15 @@ class EndOfRun:
             self.ctrl.stop_adaptive_pid()
         except Exception:
             pass
-
-        try:
-            print('[MTF] Stopping Temperature Logging')
-            self.ctrl.stop_logging()
-        except Exception:
-            pass
+        #Only stop logging if on the main thread
+        if threading.current_thread() is threading.main_thread():
+            try:
+                print('[MTF] Stopping Temperature Logging')
+                self.ctrl.stop_logging()
+            except Exception:
+                pass
+        else:
+            print('[MTF] Logging will be stopped by main thread later.')
 
         try:
             print('[MTF] Closing fast shutter')

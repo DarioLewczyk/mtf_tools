@@ -37,6 +37,12 @@ class ExperimentProtocol:
     ramp_rates: List[float]
     hold_times: List[float]
 
+    # PID Protocol
+    # polynomial: normal poly fit throughout range
+    # blended: blended low and high regime
+    # manual: does not update PID automatically
+    pid_mode:str = 'polynomial'
+
     # Naming
     experiment_name:str = "Experiment" # Used for thermometry logs
     
@@ -46,6 +52,10 @@ class ExperimentProtocol:
     pid_update_rate: float = 1.0
     overshoot_limit: float = 50
     log_plt_interval: float = 3
+    
+    # Automatic detection parameters
+    use_auto_ramp_detection:bool = True 
+    use_auto_settle_detection:bool = True
 
     # Stall Detection Parameters
     stall_min_progress: float = 0.2 # °C/min minimum slope to count as progress
@@ -55,7 +65,7 @@ class ExperimentProtocol:
     # Ramp Detection Parameters
     ramp_end_threshold: float = 0.1        # °C difference to declare ramp complete
     ramp_slope_window: int = 10            # samples for slope calculation
-    ramp_slope_min: float = 0.05           # °C/min minimum slope to count as ramping
+    ramp_slope_min: float = 0.03           # °C/min minimum slope to count as ramping
     ramp_sp_threshold: float = 0.2         # °C SP change threshold (fallback)
 
     # Settling detection parameters

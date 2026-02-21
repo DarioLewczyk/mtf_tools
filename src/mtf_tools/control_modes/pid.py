@@ -27,9 +27,11 @@ class PIDControlStrategy(ControlStrategy):
             time.sleep(.5)
             print(f'[PIDStrategy] Applied manual boost: {self.manual_pct}%')
         else:
+            pass
             if ctrl.manual_out != 0:
-                ctrl.manual_out = 0
-                print('[PIDStrategy] Set MOut to: 0.00%')
+                print(f'[PIDStrategy] MOut is currently: {ctrl.manual_out}%')
+                print('IF YOU WANT TO SET TO 0: do ctrl.manual_out = 0')
+                #    ctrl.manual_out = 0
 
         ctrl.output3_mode = 1
         ctrl.ramp_furnace(setpoint=sp, ramp_rate=rr, start_adaptive_pid=False)

@@ -43,5 +43,11 @@ class EndOfRun:
         except Exception:
             pass
 
+        try:
+            print('[MTF] Setting Out to 0.00%')
+            self.ctrl.manual_out = 0
+        except Exception:
+            pass
+
         print("[MTF] Cleanup complete.")
 

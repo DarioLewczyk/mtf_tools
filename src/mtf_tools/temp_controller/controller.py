@@ -291,7 +291,6 @@ class LS336Controller:
                 "Output Mode (CH3) MUST be 0, 1, or 3\n 0 = Manual, 1 = PID, 3 = Open Loop") 
         self.pvs.mode.put(v)
         # Sync run state: 
-        self._sync_run_state_from_ls336()
         txt = None
         if v == 0:
             txt = "OFF"
@@ -300,6 +299,8 @@ class LS336Controller:
         elif v == 3:
             txt = "OPEN LOOP (Manual)"
         print(f"OUTPUT MODE 3 Set to: {v} ({txt})")
+        time.sleep(0.5)
+        self._sync_run_state_from_ls336()
     @property
     def output_range3(self) -> int:
         return self.pvs.range.get()
@@ -720,7 +721,7 @@ class LS336Controller:
     #}}}
     # _sync_run_state_from_ls336: {{{ 
     def _sync_run_state_from_ls336(self):
-        """Update run_state.control_mode based on LS336 OUTMODE3."""
+        """Update run_state.control_mode based on LS336 OUTMODE3.""" 
         mode = self.output3_mode  # 0, 1, or 3
         rs = self.run_state
     

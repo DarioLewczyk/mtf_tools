@@ -76,7 +76,7 @@ class HybridRampStrategy(ControlStrategy):
         self.last_time = now
     
         # --- 6. Kick-start or normal feedforward ---
-        kick_threshold = 20.0   # °C below target to trigger boost
+        kick_threshold = 10.0   # °C below target to trigger boost
         boost_factor = 1.5 # 50% larger than feedforward
 
         if T_actual < T_target - kick_threshold:

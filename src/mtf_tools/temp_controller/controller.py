@@ -22,7 +22,7 @@ from mtf_tools.temp_controller.config import FurnaceLimits, FurnaceConstants
 from mtf_tools.temp_logging.logger import MTFLogger
 from mtf_tools.temp_logging.plotter import MTFPlotter
 from mtf_tools.pid.model import PIDModel, BlendedPIDModel, PiecewisePIDModel
-from mtf_tools.temp_controller.furnace_state import FurnaceStateDetector
+from mtf_tools.temp_controller.furnace_state import FurnaceStateDetector, FurnaceRunState
 from mtf_tools.temp_logging.furnace_data import FurnaceData
 
 #}}}
@@ -177,6 +177,10 @@ class LS336Controller:
         #}}}
         # FurnaceStateDetector: 
         self.furnace_state = FurnaceStateDetector(self)
+        # FurnaceRunState
+        self.run_state = FurnaceRunState()
+        self._sync_run_state_from_ls336()
+
         # Initial reads {{{
         self._temperature_c = self.pvs.chan_c_temp.get()
         self._temperature_d = self.pvs.chan_d_temp.get()
@@ -284,9 +288,10 @@ class LS336Controller:
     def output3_mode(self, v:int = 1) -> None:
         if v not in (0,1, 3):
             raise ValueError(
-                "Output Mode (CH3) MUST be 0 or 1\n 0 = Manual, 1 = PID") 
+                "Output Mode (CH3) MUST be 0, 1, or 3\n 0 = Manual, 1 = PID, 3 = Open Loop") 
         self.pvs.mode.put(v)
-         
+        # Sync run state: 
+        self._sync_run_state_from_ls336()
         txt = None
         if v == 0:
             txt = "OFF"
@@ -449,7 +454,8 @@ class LS336Controller:
     #}}}
     # print_pid: {{{ 
     def print_pid(self) -> None:
-        print(f"Current PID: P: {self.kp}, I: {self.ki}, D: {self.kd}.")
+        time.sleep(0.1)
+        print(f"Current PID: P: {self.kp:.1f}, I: {self.ki:.1f}, D: {self.kd:.1f}")
     #}}}
     # print_ls336_autotune_status: {{{ 
     def print_ls336_autotune_status(self):
@@ -686,37 +692,98 @@ class LS336Controller:
     def _clear_log(self) -> None:
         self.data = FurnaceData()
     #}}}
+    # get_effective_setpoint: {{{ 
+    def get_effective_setpoint(self) -> float:
+        """
+        Returns the correct setpoint to log/plot:
+        - Hybrid mode: virtual target temperature (run_state.target_temp)
+        - PID mode: LS336 setpoint
+        - Voltage mode: None (or LS336 setpoint if you prefer)
+        """
+        rs = self.run_state
+    
+        if rs.control_mode == "hybrid":
+            # During hybrid, the virtual trajectory is the real target
+            return rs.target_temp
+    
+        if rs.control_mode == "pid":
+            # PID mode uses LS336 setpoint
+            return self.setpoint
+    
+        if rs.control_mode == "voltage":
+            # Voltage mode has no temperature target
+            return None
+    
+        # Fallback
+        return self.setpoint
+
+    #}}}
+    # _sync_run_state_from_ls336: {{{ 
+    def _sync_run_state_from_ls336(self):
+        """Update run_state.control_mode based on LS336 OUTMODE3."""
+        mode = self.output3_mode  # 0, 1, or 3
+        rs = self.run_state
+    
+        if mode == 0:
+            rs.control_mode = "off"
+        elif mode == 1:
+            rs.control_mode = "pid"
+        elif mode == 3:
+            # Manual mode: could be voltage or hybrid.
+            # Default to 'voltage'; strategies will override.
+            if rs.control_mode not in ("hybrid", "voltage"):
+                rs.control_mode = "voltage"
+        else:
+            rs.control_mode = "unknown"
+
+    #}}}
     # _append_data: {{{ 
     def _append_data(self) -> None:
         d = self.data
-        # Live Reads: {{{ 
+    
+        # --- Live reads from LS336 (hardware truth) ---
+        # LS336 EPICS PVS: {{{ 
         temp_c = self.temperature_c_degc
         temp_d = self.temperature_d_degc
-        sp     = self.setpoint
-        pctv   = self.pctv
+        sp     = self.get_effective_setpoint()
+        pctv   = self.pctv          # LS336 heater percent (authoritative)
         volt   = self.voltage
         kp     = self.kp
         ki     = self.ki
         kd     = self.kd
         #}}}
-        # Calculate: {{{ 
+    
+        # --- Update run_state from hardware each tick ---
+        # run state: {{{ 
+        rs = self.run_state
+        rs.ls_setpoint   = sp
+        rs.ls_ramp_rate  = self.ramp_rate
+        rs.ls_mode       = self.output3_mode
+        rs.ls_manual_pct = self.manual_out
+        rs.elapsed_min   = self.get_elapsed_time_min(self._t0, time.time())
+        #}}}
+    
+        # (control_mode, 
+        # target_temp, 
+        # manual_pct_cmd, etc. are owned by strategies)
+    
+        # Derived quantities
         delta_c_d  = temp_c - temp_d
         delta_c_sp = temp_c - sp
         delta_d_sp = temp_d - sp
-        #}}}
+    
         t = self.get_elapsed_time_min(self._t0, time.time())
-
-        # use dataclass append (autorounding)
+    
         d.append(
             t,
             temp_c, temp_d, sp,
             delta_c_d, delta_c_sp, delta_d_sp,
-            pctv, volt, kp, ki, kd
+            pctv, volt, kp, ki, kd,
         )
-        
+    
         if self.logger is not None:
             self.logger.log_current_point()
-       
+  
     #}}}
     #  log_thermometry: {{{ 
     def log_thermometry(
@@ -804,8 +871,7 @@ class LS336Controller:
             self.kd = kd
         if not silent:
             self.print_pid()
-    #}}}
-    #}}}
+    #}}} 
     # auto_adjust_pid_from_metrics {{{
     def auto_adjust_pid_from_metrics(
         self,
@@ -850,32 +916,47 @@ class LS336Controller:
         return result
     #}}}
     # update_pid_prms: {{{ 
-    def update_pid_prms(self, temperature: float, silent:bool = False) -> None:
+    def update_pid_prms(self, temperature: float, silent: bool = False) -> None:
         """
-        Set PID values based on a calibration vs temperature (°C).
+        Compute and apply PID values based on temperature.
+        Works both with and without an ExperimentProtocol.
         """
-        # Determine which PID mode to use
+    
         protocol = getattr(self, "current_protocol", None)
+    
+        # -------------------------
+        # Determine PID mode/source
+        # -------------------------
         if protocol is None:
+            # Standalone controller mode
             pid_mode = "polynomial"
+            pid_source = "normal"
         else:
-            pid_mode = getattr(protocol, "pid_mode", "polynomial")
+            # Stage-aware mode
+            stage = getattr(self, "current_stage_index", 0)
+            pid_mode = protocol.get_pid_mode_for_stage(stage)
+            pid_source = protocol.get_pid_source_for_stage(stage)
     
-        # Manual mode → do nothing
-        if pid_mode == "manual":
-            return
-    
+        # -------------------------
         # Select PID model
+        # -------------------------
         pid_model = self.pid_models.get(pid_mode)
         if pid_model is None:
             print(f"[Controller] Unknown PID mode '{pid_mode}', using polynomial.")
             pid_model = self.pid_models["polynomial"]
     
+        # -------------------------
         # Compute PID
-        kp, ki, kd = pid_model.get_pid(temperature)
-               
-        
-        self.set_pid(kp, ki, kd, silent)
+        # All PID models must accept (temperature, protocol)
+        # and internally handle protocol=None
+        # -------------------------
+        kp, ki, kd = pid_model.get_pid(temperature, self)
+    
+        # -------------------------
+        # Apply PID
+        # -------------------------
+        self.set_pid(kp, ki, kd, silent=silent)
+
     #}}}
     # _pid_update_loop: {{{ 
     def _pid_update_loop(self, update_rate):
@@ -1050,8 +1131,7 @@ class LS336Controller:
     
     #}}}
     #  context_manager: {{{ 
-
-    def __enter__(self) -> "MTFV5PID":
+    def __enter__(self) -> "LS336Controller":
         return self
 
     def __exit__(self, exc_type, exc, tb) -> None:

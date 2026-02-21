@@ -252,10 +252,7 @@ class MTFExperimentController:
 
     # --- Furnace program -------
     # run_furnace_async: {{{ 
-    def run_furnace_async(self, 
-        protocol: ExperimentProtocol,
-        *args, **kwargs
-    ):
+    def run_furnace_async(self, protocol: ExperimentProtocol):
         """
         Run furnace_collection in a background thread so the REPL stays usable.
         """
@@ -270,8 +267,7 @@ class MTFExperimentController:
         # Start the Experiment: {{{ 
         t = threading.Thread(
             target=self._furnace_collection_wrapper,
-            args=(protocol, *args),
-            kwargs=kwargs,
+            args=(protocol,), 
             daemon=True
         )
         #}}}
@@ -298,11 +294,10 @@ class MTFExperimentController:
     #}}}
     # _furnace_collection_wrapper: {{{ 
     def _furnace_collection_wrapper(self, 
-        protocol:ExperimentProtocol,
-        *args, **kwargs
+        protocol:ExperimentProtocol
     ):
         try:
-            self.furnace_collection(*args, protocol = protocol, **kwargs)
+            self.furnace_collection(protocol = protocol)
         except Exception as e:
             print(f"[MTF] Furnace program error: {e}")
         finally:
@@ -312,8 +307,6 @@ class MTFExperimentController:
     # furnace_collection: {{{ 
     def furnace_collection(
         self,
-        sample_index: int,
-        sample_xy_coords: tuple[float, float], 
         protocol:ExperimentProtocol, 
     ) -> None:
         """
@@ -324,23 +317,25 @@ class MTFExperimentController:
         """ 
         # Validate the protocol: {{{ 
         protocol.validate()
-
+        self.ctrl.current_protocol = protocol
+        sample_index = protocol.sample_idx
+        sample_xy_coords = protocol.sample_xy_coords
         setpoints = protocol.setpoints
         ramp_rates = protocol.ramp_rates
         hold_times = protocol.hold_times
-        self.dark.dark_window = protocol.dark_window
-        self.ctrl.current_protocol = protocol
+        self.dark.dark_window = protocol.dark_window 
         #}}} 
-        #  SAFETY SET FURNACE TO JUST ABOVE 25 C for start{{{ 
+        #  SAFETY SET FURNACE TO JUST ABOVE 25 C for start {{{ 
+        self.ctrl.output3_mode = 1 # PID Mode ensured
         self.ctrl.ramp_furnace(
                 setpoint=self.ctrl.temperature_c_degc, 
                 ramp_rate=1000, 
                 start_adaptive_pid=False,
                 mark_as_ramp=False,
         )
+        self.ctrl.output_range3 = 1
         #}}}
         # Start GUI if not using multithreading: {{{ 
-        # Start thermometry logging + plotting if not multithreading
         if threading.current_thread() is threading.main_thread():
             self.ctrl.log_thermometry(
                 title=protocol.experiment_name,
@@ -355,7 +350,8 @@ class MTFExperimentController:
         print(f"Collecting on sample index: {sample_index}\n")
         print(f"Sample XY coords: {sample_xy_coords}")
         est_times = []
-        for i, sp in enumerate(setpoints):
+ 
+        for i, sp in enumerate(setpoints):     
             st = self.temperature_c if i == 0 else setpoints[i - 1]
             rr = ramp_rates[i]
             ht = hold_times[i]
@@ -372,50 +368,69 @@ class MTFExperimentController:
             print(f"{10 - i} s")
             time.sleep(1)
         #}}}
-        #  Initial configuration: {{{ 
-        # Initial dark + RT collection could be added here if you want
+        #  Initial Darks if requested: {{{ 
         if protocol.initial_dark:
             dark_uid = self.dark.get_dark_uid(protocol.exposure_time)
-            
-
-        t0 = time.time()
-
-
-        # Start adaptive PID explicitly
-        
-        self.ctrl.start_adaptive_pid(update_rate=protocol.pid_update_rate)
-        #}}}  
+        t0 = time.time()   
+        #}}}
         # Experiment Loop: {{{ 
         counter = 0
         for i, sp in enumerate(setpoints):
-            # Initial readings: {{{ 
+            self.ctrl.current_stage_index = i  # track this for state changes!
+            strategy = protocol.make_strategy_for_stage(i)  # control strat
+
+            # Stage parameters: {{{ 
             st = self.temperature_c if i == 0 else setpoints[i - 1]
             rr = ramp_rates[i]
             ht = hold_times[i]
 
             ramp_time_min = abs(sp - st) / rr
+            min_ramp_time = ramp_time_min * 0.8  # 80% of expected time
             print(
                 f"Stage #{i+1}\n\tSetpoint: {sp} °C\n\tramp_rate: {rr} °C/min\n\t"
                 f"hold_time: {ht} min\n\tExpected total time: {ramp_time_min + ht} min"
             )
-            #}}} 
-            # Issue ramp to controller (No inplicit PID thread): {{{ 
-            self.ctrl.ramp_furnace(
-                setpoint=sp, 
-                ramp_rate=rr, 
-                start_adaptive_pid=False
-            ) 
-            self.ctrl.furnace_state.start_ramp(sp)
             #}}}
-            # Ramp Loop: {{{ 
-            ramp_start = time.time()
-            ramp_counter = 0
-            #while self.ctrl.get_elapsed_time_min(ramp_start, time.time()) < ramp_time_min:
-            min_ramp_time = ramp_time_min * 0.8 # 80% of expected time
 
+            # --- RAMP PHASE --- {{{
+            # Execute control strategy (PID / voltage / hybrid)
+            strategy.start(self.ctrl, sp, rr)
+
+            # Issue ramp to controller (no implicit PID thread)
+            #self.ctrl.ramp_furnace(
+            #    setpoint=sp, 
+            #    ramp_rate=rr, 
+            #    start_adaptive_pid=False
+            #) 
+            
+            # LOG start of ramp
+            ramp_start = time.time()
+            self.ctrl.furnace_state.start_ramp(
+                target_sp=sp,
+                min_ramp_time=min_ramp_time * 60  # min → s
+            )
+           
+            ramp_counter = 0
             while not self._stop_furnace_event.is_set():
+                # Let the strategy run its logic (Manual V or PID Handoff)
+                handoff = strategy.update(self.ctrl)
+                if handoff is not None:
+                    # This means that the hybrid mode finished what it was doing
+                    # Ready to go back to PID Mode
+                    # Hybrid mode freezes its MOut
+                    # Hybrid mode also sets the setpoint at current temp
+                    # With an instant ramp rate
+                    # Update the furnace ramp to be the correct one
+                    self.ctrl.ramp_furnace(
+                        setpoint=sp,
+                        ramp_rate=rr, 
+                        start_adaptive_pid=False,
+                        mark_as_ramp=True,
+                    )
+
                 elapsed = self.ctrl.get_elapsed_time_min(ramp_start, time.time())
-                # guardrails for the auto detection: {{{ 
+
+                # Auto / time‑based ramp completion guardrails: {{{ 
                 if not protocol.use_auto_ramp_detection:
                     if elapsed >= ramp_time_min:
                         print(f'[MTF] Ramp complete (waited expected time {ramp_time_min:.2f} min)')
@@ -424,67 +439,73 @@ class MTFExperimentController:
                     if elapsed < min_ramp_time:
                         still_ramping = True
                     else:
-                        # After the min time has passed, allow auto detection
                         still_ramping = self.ctrl.furnace_state.is_ramping(protocol)
+
                     if not still_ramping:
                         print(f'[MTF] Ramp complete (passed guardrail {min_ramp_time:.2f} min)')
                         break
-                    if elapsed > ramp_time_min * 1.5 and still_ramping:
+
+                    if elapsed > ramp_time_min * 1.05 and still_ramping:
                         print('[MTF] Auto ramp detection failed -> switching to time based')
                         protocol.use_auto_ramp_detection = False
                 #}}}
-                # dark logic: {{{ 
+
+                # Darks during ramp: {{{ 
                 if protocol.darks_during_ramp:
                     dark_uid = self.dark.get_dark_uid(protocol.exposure_time)
-                    #self.dark.collect_dark(protocol.exposure_time)
                 #}}}
+
+                # Collect sample: {{{ 
                 self.singlesamplecollect(
                     t0,
                     sample_index,
                     protocol.exposure_time,
                     sample_xy_coords,
                 ) 
+                #}}}
+
                 ramp_counter += 1
                 counter += 1
-                elapsed = self.ctrl.get_elapsed_time_min(ramp_start, time.time())
+                remaining = ramp_time_min - self.ctrl.get_elapsed_time_min(ramp_start, time.time())
                 print(f'Collected {ramp_counter} patterns during ramp')
-                print(f"\nThere are {np.around(ramp_time_min - elapsed, 2)} min")
+                print(f"\nThere are {np.around(remaining, 2)} min")
                 print(" left in the ramp.\n")
                 time.sleep(protocol.delay_between_measurements)
 
-                #  Stall detection: {{{ 
+                # Stall detection: {{{ 
                 if self.ctrl.furnace_state.is_stalled(protocol):
                     print(f'[WARNING] Furnace appears stalled before {sp} C')
                     break
                 #}}}
-            #}}}  
-            
-            # WAIT FOR SETTLING (MAX: 10 min): {{{ 
-            # This pauses until the furnace has properly settled
+            #}}}
+
+            # --- SETTLING PHASE --- {{{
             settle_counter = 0
             settle_start = time.time()
-
             settle_start_temp = self.temperature_c
+
             if not self.ctrl.furnace_state.is_stalled(protocol):
                 while not self._stop_furnace_event.is_set():
                     elapsed = self.ctrl.get_elapsed_time_min(settle_start, time.time())
                     if elapsed >= 10:
                         print('[MTF] Waited limit (10 min) to settle, going to hold')
                         break
+
                     if protocol.use_auto_settle_detection:
                         if self.ctrl.furnace_state.is_settled(protocol):
                             settle = protocol.settle_band
                             print(f'[MTF] Furnace has successfully settled within ± {settle} C')
                             break     
-                    #  Dark Logic: {{{ 
+
+                    # Darks during settle: {{{ 
                     if (
                         protocol.darks_during_hold 
-                        and settle_counter% protocol.interval_for_darks == 0
+                        and settle_counter % protocol.interval_for_darks == 0
                     ):
                         dark_uid = self.dark.get_dark_uid(protocol.exposure_time)
-                        #self.dark.collect_dark(protocol.exposure_time)
                     #}}}
-                    # Collect Scan on Sample: {{{ 
+
+                    # Collect sample: {{{ 
                     self.singlesamplecollect(
                         t0,
                         sample_index,
@@ -492,8 +513,8 @@ class MTFExperimentController:
                         sample_xy_coords,
                     )
                     #}}}
-                    # Useful printouts and updates: {{{ 
-                
+
+                    # Status + PID drift guard: {{{ 
                     settle_counter += 1
                     counter += 1
                     remaining = 10 - self.ctrl.get_elapsed_time_min(settle_start, time.time())
@@ -501,19 +522,19 @@ class MTFExperimentController:
                         f"Finished collecting {settle_counter} samples during Settle\n"
                         f"There are {np.around(remaining, 2)} mins left to settle."
                     ) 
-                #}}}
-                    #  update PID to TC temp if the temperature drifts too far: {{{ 
+
                     if abs(self.temperature_c - settle_start_temp) >= protocol.overshoot_limit:
                         print('OVERSHOOT > LIMIT: {overshoot_limit} C')
                         self.ctrl.update_pid_prms(self.temperature_c)
                     #}}}
+
                     time.sleep(protocol.delay_between_measurements)
-                
             else:
                 print('[WARNING] Skipping settling due to a stall')
             #}}}
+
+            # --- HOLD PHASE --- {{{
             hold_counter = 0
-            # Hold Loop: {{{ 
             hold_start = time.time()
             hold_start_temp = self.temperature_c
 
@@ -521,12 +542,12 @@ class MTFExperimentController:
                 not self._stop_furnace_event.is_set()
                 and self.ctrl.get_elapsed_time_min(hold_start, time.time()) < ht
             ):
-                #  Dark Logic: {{{ 
+                # Darks during hold: {{{ 
                 if protocol.darks_during_hold and hold_counter % protocol.interval_for_darks == 0:
                     dark_uid = self.dark.get_dark_uid(protocol.exposure_time)
-                    #self.dark.collect_dark(protocol.exposure_time)
                 #}}}
-                # Collect Scan on Sample: {{{ 
+
+                # Collect sample: {{{ 
                 self.singlesamplecollect(
                     t0,
                     sample_index,
@@ -534,8 +555,8 @@ class MTFExperimentController:
                     sample_xy_coords,
                 )
                 #}}}
-                # Useful printouts and updates: {{{ 
-                
+
+                # Status + PID drift guard: {{{ 
                 hold_counter += 1
                 counter += 1
                 remaining = ht - self.ctrl.get_elapsed_time_min(hold_start, time.time())
@@ -543,16 +564,19 @@ class MTFExperimentController:
                     f"Finished collecting {hold_counter} samples during hold\n"
                     f"There are {np.around(remaining, 2)} mins left in this hold."
                 ) 
-                #}}}
-                #  update PID to TC temp if the temperature drifts too far: {{{ 
+
                 if abs(self.temperature_c - hold_start_temp) >= protocol.overshoot_limit:
                     print('OVERSHOOT > LIMIT: {overshoot_limit} C')
                     self.ctrl.update_pid_prms(self.temperature_c)
                 #}}}
+
                 time.sleep(protocol.delay_between_measurements)
 
             print(f"Finished Stage #{i+1} of the temperature program")
             #}}}
+        #}}}
+
+        # Wrap‑up: {{{ 
         total_time_measured = self.ctrl.get_elapsed_time_min(t0, time.time())
         print(
             f"All stages have been successfully completed!\n"
@@ -561,12 +585,7 @@ class MTFExperimentController:
             f"({np.around(total_time_measured/60, 2)} h)\n"
         )
 
-        # Stop adaptive PID + logging and ramp furnace to 0
         self.end.cleanup()
-        self.ctrl.stop_logging()
-        #self.ctrl.stop_adaptive_pid()
-        #self.ctrl.stop_logging() 
         #}}}
     #}}}
 
-#}}}

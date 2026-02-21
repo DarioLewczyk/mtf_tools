@@ -67,6 +67,31 @@ It is designed for **beamline experiments**, **local simulation**, and **automat
 	* Manual voltage control
 	* Ramp status
 	* Autotune status
+
+## Mode Synchronization (New)
+LS336Controller now synchronizes run_state.control_mode with LS336 output3_mode:
+
+- 1 → pid
+- 3 → manual (voltage or hybrid)
+- 0 → off
+
+Strategies override this when they start.
+
+
+## 🔥 Hybrid Ramp Control (New)
+The HybridRampStrategy provides a modern hybrid controller combining open‑loop feedforward and closed‑loop PID:
+
+- Open‑loop voltage feedforward below a handoff temperature
+- Virtual temperature trajectory: T_target(t) = T_start + ramp_rate * t
+- Dynamic correction to maintain positive dT/dt and suppress overshoot
+- Smooth, self‑contained handoff to LS336 PID:
+  - LS336 setpoint snapped to current temperature
+  - LS336 ramp rate synchronized
+  - PID gains computed from active PID model
+  - Adaptive PID thread started automatically
+- Zero discontinuity in heater output at handoff
+- Hybrid logic is fully contained inside the strategy (no ramp_furnace calls)
+
 ---
 # 3. 🧠 PID Modeling & Adaptive Tuning
 **New**: Piecewise + Blended PID Models
@@ -85,6 +110,20 @@ Located in *pid/model.py* the PID system now includes:
 	* Fits K(T) and τ(T)
 	* Generates PI gains via IMC tuning
 	* Ideal for slow‑response furnaces
+
+## PID Mode & PID Source (Per‑Stage)
+ExperimentProtocol now supports stage‑specific PID behavior:
+
+- pid_mode: selects which PID model to use (polynomial, piecewise, blended, IMC)
+- pid_source: selects which calibration CSV to load (normal, aggressive, etc.)
+
+The LS336Controller automatically:
+- Reads the current stage index
+- Selects the correct PID model and source
+- Loads the appropriate CSV
+- Computes PID gains for the current temperature
+
+
 **Adaptive PID Updater**
 * Runs in a background thread
 * Periodically updates PID based on the active model
@@ -121,6 +160,16 @@ Located in *pid/model.py* the PID system now includes:
 	* Visibility toggles
 
 ![Furnace Logging Plot](./figures/Logger.png)
+
+## Virtual vs LS336 Setpoint (New)
+The controller now exposes get_effective_setpoint(), which selects:
+
+* Hybrid mode → virtual target temperature
+* PID mode → LS336 setpoint
+* Voltage mode → None
+
+This ensures the logger and plotter always display the correct trajectory.
+
 
 **New: Thread‑Safe Logging Shutdown**
 * Logging can only be stopped from the main thread
@@ -165,6 +214,24 @@ The `python EndOfRun` dataclass performs a safe, beamline‑friendly shutdown:
 * Catches exceptions
 * Ensures cleanup runs even on error
 * Prevents orphaned threads
+
+## Unified FurnaceRunState (New)
+A single authoritative runtime state object tracks both LS336 truth and strategy intent:
+
+* control_mode: pid / hybrid / voltage / off
+* target_temp: virtual trajectory (hybrid)
+* target_ramp_rate
+* manual_pct_cmd: strategy output
+* pid_active, hybrid_handoff
+* LS336 truth:
+  * ls_setpoint
+  * ls_ramp_rate
+  * ls_mode
+  * ls_manual_pct
+* elapsed_min
+
+Logging and plotting seamlessly switch between LS336 truth and strategy truth.
+
 ---
 # 9. 📦 Package Structure
 ```text
@@ -274,6 +341,18 @@ ctrl.stop_furnace_program()
 │  - Ramp furnace to 0         │
 └──────────────────────────────┘
 ```
+### Hybrid → PID Handoff (New)
+HybridRampStrategy performs a self‑contained handoff:
+
+1. Stops manual voltage control
+2. Snaps LS336 setpoint to current temperature
+3. Sets LS336 ramp rate to match hybrid ramp rate
+4. Switches LS336 to PID mode
+5. Computes PID gains for the handoff temperature
+6. Starts adaptive PID
+7. Marks run_state.hybrid_handoff = True
+
+No ramp_furnace() call is needed or allowed during handoff.
 
 ---
 
@@ -296,6 +375,21 @@ protocol.save("my_protocol.yaml")
 loaded = ExperimentProtocol.load("my_protocol.yaml")
 
 ```
+## Hybrid Ramp Example
+```python
+protocol = ExperimentProtocol(
+    setpoints=[350],
+    ramp_rates=[5],
+    hold_times=[10],
+    pid_mode="piecewise",
+    pid_source="normal",
+    control_mode="hybrid",
+    handoff_temp=300,
+)
+ctrl.furnace_collection(protocol=protocol, sample_index=0, sample_xy_coords=(0,0))
+```
+
+
 ## 8. Multi-Sample Collection
 
 ```python

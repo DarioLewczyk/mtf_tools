@@ -17,7 +17,6 @@ from typing import Iterable, List, Any
 
 from mtf_tools.temp_logging.furnace_data import FurnaceData
 #}}}
-
 # MTFLogger: {{{ 
 class MTFLogger:
     """

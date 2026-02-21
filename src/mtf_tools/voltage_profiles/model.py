@@ -94,30 +94,30 @@ class VoltageProfileModel:
     # Core interpolation / extrapolation
     # ------------------------------------
     # get_voltage: {{{ 
-    def get_voltage(self, ramp_rate, t_min):
+    def get_voltage(self, ramp_rate, T_degC):
         """
-        Return voltage at time t_min (minutes) for arbitrary ramp_rate. 
-        Interpolates the *evaluated curves*, not the coefficients.
+        Return voltage at temperature T_degC for arbitrary ramp_rate.
+        Interpolates the evaluated curves, not the coefficients.
         """
         rates = self.known_rates
-        low = rates[0]      # 5C
-        high = rates[-1]    # 25C
-
-        # compute interpolation/extrapolation weight
+        low = rates[0]
+        high = rates[-1]
+    
         w = (ramp_rate - low) / (high - low)
-
-        V_low = float(self.profiles[low](t_min))
-        V_high = float(self.profiles[high](t_min))
-
-        # linear blend of evaluated curves
+    
+        V_low = float(self.profiles[low](T_degC))
+        V_high = float(self.profiles[high](T_degC))
+    
         return (1 - w) * V_low + w * V_high
+
     #}}}
     # get_profile: {{{ 
     def get_profile(self, ramp_rate):
         """
-        Returns V(t): voltage as a function of time (minutes).
+        Returns V(T): voltage as a function of temp (Deg C)
         """
-        return lambda t_min: self.get_voltage(ramp_rate, t_min)
+        return lambda T_degC: self.get_voltage(ramp_rate, T_degC)
+        
     #}}}
     # ----------------------------------------
     # Convenience tools

@@ -7,6 +7,9 @@ Date: 02/06/2026
 # Imports: {{{
 from __future__ import annotations
 
+from datetime import datetime
+from pathlib import Path
+
 import matplotlib.pyplot as plt
 import matplotlib.animation as animation
 from matplotlib.widgets import CheckButtons, TextBox
@@ -593,13 +596,19 @@ class MTFPlotter:
     #}}}
     # save: {{{ 
     def save(self, filepath: str) -> None:
-        """Save the current figure to the given filepath."""
         try:
-            self.fig.savefig(filepath, dpi=150, bbox_inches="tight")
-            print(f"Saved plot to: {filepath}")
+            
+            timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    
+            # Insert timestamp before extension
+            path = Path(filepath)
+            new_name = f"{path.stem}_{timestamp}{path.suffix}"
+            final_path = path.with_name(new_name)
+    
+            self.fig.savefig(final_path, dpi=150, bbox_inches="tight")
+            print(f"Saved plot to: {final_path}")
         except Exception as e:
             print(f"[Plotter] Failed to save plot: {e}")
-
     #}}}
 #}}}
 

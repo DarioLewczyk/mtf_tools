@@ -63,7 +63,7 @@ class HybridRampStrategy(ControlStrategy):
         error = T_actual - T_target
     
         # --- 4. Compute feedforward voltage ---
-        V_ff = self.V(elapsed_min)
+        V_ff = self.V(T_target) # This is the current target
         pct_ff = self.model.clamp_pct(self.model.voltage_to_pct(V_ff))
     
         # --- 5. Estimate slope (dT/dt) ---

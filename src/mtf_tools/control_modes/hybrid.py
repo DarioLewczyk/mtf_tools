@@ -75,20 +75,17 @@ class HybridRampStrategy(ControlStrategy):
         self.last_temp = T_actual
         self.last_time = now
     
-        # --- 6. Dynamic correction ---
-        pct = pct_ff
-    
-        # Overshoot correction
-        if error > 0:
-            pct -= min(20, 5 * error)  # tunable
-            if slope > 0.05:
-                pct -= 10
-            if slope < 0:
-                pct += 5
-    
-        # Undershoot correction
-        elif error < -2:
-            pct += min(10, -2 * error)
+        # --- 6. Kick-start or normal feedforward ---
+        kick_threshold = 20.0   # °C below target to trigger boost
+        boost_factor = 1.5 # 50% larger than feedforward
+
+        if T_actual < T_target - kick_threshold:
+            # Furnace is cold and lagging → kick-start
+            pct = pct_ff * boost_factor
+        else:
+            # Furnace is tracking reasonably → use pure feedforward
+            pct = pct_ff
+
     
         pct = self.model.clamp_pct(pct)
         ctrl.manual_out = pct
@@ -103,26 +100,31 @@ class HybridRampStrategy(ControlStrategy):
         # --- 7. Handoff logic ---
         if T_actual >= self.handoff_temp: 
             self.handed_off = True
-            ctrl.ramp_rate = 1000 # Need PID Mode to instantly go to the current 
-            # Switch to PID mode
+             
+            # 1. Switch to PID mode
             ctrl.output3_mode = 1
-            # Set the setpoint in the LS336 to the current temp
+            # 2. Set the setpoint in the LS336 to the current temp
             ctrl.setpoint = T_actual 
+            # 3. snap to the setpoint
+            ctrl.ramp_rate = 1000 # Need PID Mode to instantly go to the current 
             
 
-            # Use stage-specific PID mode/source via controller's calibration
+            # 4. Use stage-specific PID mode/source via controller's calibration
             ctrl.update_pid_prms(ctrl.temperature_c_degc, silent=True)
 
-            # Start adaptive PID with protocol's update rate
+            # 5. Start adaptive PID with protocol's update rate
             protocol = getattr(ctrl, "current_protocol", None)
             update_rate = getattr(protocol, "pid_update_rate", 1.0)
             ctrl.start_adaptive_pid(update_rate=update_rate)
-
-            # Run-state: now PID is active, hybrid handoff done
+ 
+            # 6. Update run_state so plotting switches to LS336 truth
+            rs = ctrl.run_state
+            rs.control_mode = "pid"          # <-- THIS IS THE IMPORTANT ONE
             rs.pid_active = True
             rs.hybrid_handoff = True
-            rs.manual_pct_cmd = None  # we stop commanding manual
-            rs.target_temp = ctrl.setpoint  # now the “target” is the LS setpoint
+            rs.manual_pct_cmd = None
+            rs.target_temp = ctrl.setpoint   # now LS336 owns the target
+
 
             print(
                 f"[Hybrid] Handoff at {ctrl.temperature_c_degc:.1f} °C "

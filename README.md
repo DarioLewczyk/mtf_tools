@@ -49,6 +49,31 @@ It is designed for **beamline experiments**, **local simulation**, and **automat
 │  - MTFPlotter (Matplotlib dashboard)                          │
 └──────────────────────────────────────────────────────────────┘
 ```
+
+Every stage of an experiment is governed by a **ControlStrategy** object.
+
+```text
+ExperimentProtocol → chooses strategy → controller executes it
+```
+
+Each strategy implements the same interface: 
+
+```python
+class ControlStrategy:
+    def start(self, ctrl, sp, rr): ...
+    def update(self, ctrl): ...
+    def stop(self, ctrl): ...
+
+
+```
+
+This gives all modes a consistent lifecycle:
+* start() — called when entering a stage
+* update() — called every control loop tick
+* stop() — called when leaving a stage
+
+The controller never needs to know which strategy is active; it just calls these three methods.
+
 ---
 # 2. ✨ Features
 **🔥 Furnace Control (LS336)**
@@ -182,6 +207,7 @@ This ensures the logger and plotter always display the correct trajectory.
 * Ramp rates
 * Hold times
 * Dark logic
+* ControlStrategy
 * PID update rate
 * Settling/stall detection parameters
 * Overshoot limits
@@ -190,6 +216,203 @@ This ensures the logger and plotter always display the correct trajectory.
 * Segmented ramps
 * Multi‑step programs
 * Loading/saving
+
+The ExperimentProtocol contains both global defaults and per‑stage overrides:
+
+```python
+control_mode: str = "pid"
+control_modes: List[str] | None = None
+
+```
+
+If `control_modes` is provided, each stage uses its own mode.
+Otherwise, the global `control_mode` applies to all stages.
+The `protocol` constructs the correct strategy via:
+
+```python
+strategy = protocol.make_strategy_for_stage(i)
+
+```
+
+This returns one of:
+
+* `PIDControlStrategy`
+* `VoltageControlStrategy`
+* `HybridRampStrategy`
+
+Each strategy is initialized with the correct per‑stage parameters (manual voltage %, hybrid ramp rate, handoff temp, etc.).
+
+## 7a). The Three Built‑In Control Modes
+
+### 7.1 PID Mode — Closed‑Loop LS336 Control
+>* Class: `PIDControltrategy`
+>* Use case: Standard furnace control using LS336 PID loops.
+
+**Behavior**
+
+* Switches LS336 to PID mode (`output3mode = 1`)
+* Calls `ctrl.rampfurnace(setpoint, ramp_rate)`
+* Starts adaptive PID updates at the protocol’s `pidupdate_rate`
+* Optionally applies a manual boost if `manualpid_pct` is set
+
+**Run‑state fields updated**
+
+* `controlmode = "pid"`
+* `pidactive = True`
+* `targettemp = sp`
+* target_ramp_rate = rr
+
+**When to use**
+
+* Normal ramps
+* Holds
+* Any stage where LS336 should fully own the control loop
+
+
+### 7.2 Voltage Mode — Open‑Loop Manual Output
+>* Class: `VoltageControltrategy`
+>* Use case: Fixed manual voltage output (e.g., debugging, special experiments)
+
+**Behavior**
+
+* Switches LS336 to manual mode (`output3mode = 3`)
+* Sets `ctrl.manualout = voltage_pct`
+* No PID activity
+
+**Run‑state fields updated**
+
+* `controlmode = "voltage"`
+* `manualpct_cmd = voltage_pct`
+* `pidactive = False`
+
+**When to use**
+
+* Manual heating
+* Testing voltage profiles
+* Experiments where PID is undesirable
+
+### 7.3 Hybrid Mode — Feedforward Ramp → PID Handoff
+
+>* Class: `HybridRampStrategy`
+>* Use case: Fast, smooth ramps using a feedforward voltage model until a handoff temperature.
+
+**Behavior (before handoff)**
+
+* Starts in manual mode (`output_mode = 3`)
+* Computes a virtual target temperature based on elapsed time and ramp rate
+* Uses a voltage profile model to compute feedforward voltage
+* Applies a kick‑start boost if the furnace is lagging
+* Tracks run state fields:
+>* `target_temp`
+>* `target_ramp_rate`
+>* `manualpct_cmd`
+
+**Handoff Condition**
+```python
+T_actual >= handoff_temp
+
+```
+**Hybrid mode:**
+
+1. Switches to PID mode
+2. Sets LS336 setpoint to the current temperature (snap‑to‑setpoint)
+3. Sets a very high ramp rate to eliminate lag
+4. Loads stage‑specific PID mode/source
+5. Starts adaptive PID
+6. Updates run‑state to reflect PID ownership
+
+**Run‑state fields updated**
+
+**Before handoff:**
+
+* `controlmode = "hybrid"`
+* `pidactive = False`
+* `hybridhandoff = False`
+
+**After handoff:**
+
+* `control_mode = "pid"`
+* `pidactive = True`
+* `hybridhandoff = True`
+
+**When to use**
+
+* High‑speed ramps
+* Situations where PID alone is too slow
+* Experiments requiring smooth transitions into PID control
+
+## 7b). How Strategies Integrate With the Controller
+
+**The controller maintains:**
+
+* `currentprotocol`
+* `currentstage_index`
+* `run_state` (for plotting + logging)
+* LS336 interface (`output_mode`, manualout, setpoint, etc.)
+
+The controller’s stage‑transition logic looks like:
+
+```python
+strategy = protocol.make_strategy_for_stage(i)
+strategy.start(ctrl, sp, rr)
+
+while stage_active:
+    strategy.update(ctrl)
+
+```
+
+When the stage ends:
+
+```python
+strategy.stop(ctrl)
+
+```
+
+This keeps the controller logic clean and mode‑agnostic.
+
+## 7b). How Plotting and Logging Use Run‑State
+
+The `run_state` object is updated by each strategy so that:
+
+* The plotter knows whether to show PID or manual output
+* The logger records the correct control mode
+* Hybrid handoff events appear clearly in the data stream
+
+Example fields:
+
+```python
+run_state.control_mode
+run_state.pid_active
+run_state.hybrid_handoff
+run_state.manual_pct_cmd
+run_state.target_temp
+run_state.target_ramp_rate
+
+```
+
+## 7c). Adding a New Control Mode
+
+**To add a new mode:**
+
+1. Create a new class inheriting `ControlStrategy2`. Implement `start()`, `update()`, and `stop()`
+3. Add a new string identifier (e.g., "bangbang")
+4. Extend `ExperimentProtocol.make_strategy_for_stage()` to return your new class
+5. Add any new protocol parameters if needed
+
+The system is intentionally modular so new modes drop in cleanly.
+
+## 7d). Summary
+
+**The control‑mode architecture provides:**
+
+* Protocol‑driven behavior
+* Clean separation of concerns
+* Extensible strategy classes
+* Transparent run‑state for plotting/logging
+* Robust hybrid control with smooth PID handoff
+
+This structure makes experiments reproducible, debuggable, and easy to extend as new control ideas emerge.
+
 ---
 # 8. 🧹 End‑of‑Run Cleanup
 The `python EndOfRun` dataclass performs a safe, beamline‑friendly shutdown:

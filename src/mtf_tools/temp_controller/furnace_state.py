@@ -80,41 +80,51 @@ class FurnaceStateDetector:
             return True
     
         cfg = self._cfg(protocol)
+    
+        # --- 1. True target is the protocol setpoint, not LS336 snapped SP ---
+        target = self._ramp_target   # this is the protocol SP (e.g., 300°C)
         temp_now = temps[-1]
-        target = self._ramp_target
         t_now = times[-1]
     
-        # -------------------------
-        # 1. Temperature distance from target
-        # -------------------------
-        temp_far = abs(temp_now - target) > cfg.ramp_end_threshold
+        # --- 2. 30-second moving average for ΔT and slope ---
+        # Find indices covering last 30 seconds
+        window_sec = 30
+        t_cut = t_now - window_sec
+        idx = next((i for i, t in enumerate(times) if t >= t_cut), 0)
     
-        # -------------------------
-        # 2. Temperature slope (smoothed)
-        # -------------------------
-        window = min(max(cfg.ramp_slope_window, 20), len(temps) - 1)
-        dT = temps[-1] - temps[-window]
-        dt_min = (times[-1] - times[-window]) / 60.0
-        slope = dT / dt_min if dt_min > 0 else 0.0
+        temps_win = temps[idx:]
+        times_win = times[idx:]
     
-        slope_high = abs(slope) >= cfg.ramp_slope_min
+        # Average temperature over window
+        temp_avg = sum(temps_win) / len(temps_win)
     
-        # -------------------------
-        # 3. Minimum ramp time (hard guardrail)
-        # -------------------------
+        # Compute slope over window (°C/min)
+        dT = temps_win[-1] - temps_win[0]
+        dt_min = (times_win[-1] - times_win[0]) / 60.0
+        slope_avg = dT / dt_min if dt_min > 0 else 0.0
+    
+        # --- 3. Condition A: Reached the protocol setpoint ---
+        if abs(temp_avg - target) <= cfg.ramp_end_threshold:
+            print(f"[STATE] Ramp complete: reached target {target}°C "
+                f"(avg={temp_avg:.2f}, Δ={temp_avg-target:.2f})")
+            return False
+    
+        # --- 4. Condition B: Not keeping up with expected ramp rate ---
+        expected_slope = protocol.ramp_rates[protocol.sample_idx]  # °C/min
+        # Allow 20% margin
+        min_slope = expected_slope * 0.8
+    
+        if slope_avg < min_slope:
+            print(f"[STATE] Ramp stalled: slope {slope_avg:.3f} < {min_slope:.3f} °C/min")
+            return False
+    
+        # --- 5. Condition C: Minimum ramp time guardrail ---
         elapsed = time.time() - self._ramp_start_time
         if elapsed < self._min_ramp_time:
-            self._last_progress_time = t_now
-            return True
-
-        # -------------------------
-        # Final decision
-        # -------------------------
-        if temp_far or slope_high:
-            self._last_progress_time = t_now
             return True
     
-        return False
+        # --- 6. Default: still ramping ---
+        return True
 
     #}}}
     # -------------------------

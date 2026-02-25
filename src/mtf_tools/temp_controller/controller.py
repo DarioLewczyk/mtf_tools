@@ -713,7 +713,7 @@ class LS336Controller:
     
         if rs.control_mode == "voltage":
             # Voltage mode has no temperature target
-            return None
+            return self.setpoint
     
         # Fallback
         return self.setpoint
@@ -732,7 +732,7 @@ class LS336Controller:
         elif mode == 3:
             # Manual mode: could be voltage or hybrid.
             # Default to 'voltage'; strategies will override.
-            if rs.control_mode not in ("hybrid", "voltage"):
+            if rs.control_mode not in ("hybrid",): 
                 rs.control_mode = "voltage"
         else:
             rs.control_mode = "unknown"

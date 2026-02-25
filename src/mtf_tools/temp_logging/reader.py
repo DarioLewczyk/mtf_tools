@@ -66,9 +66,6 @@ for canonical, aliases in COLUMN_ALIASES.items():
         ALIAS_LOOKUP[a.lower()] = canonical
 #}}}
 # parse_temp_log: {{{ 
-import pandas as pd
-from pathlib import Path
-
 def parse_temp_log(path: Path):
     """
     Parse a temperature log CSV of any version.

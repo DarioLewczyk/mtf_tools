@@ -102,12 +102,27 @@ class VoltageProfileModel:
         rates = self.known_rates
         low = rates[0]
         high = rates[-1]
-    
+
+        #print(f"[VOLT] get_voltage(rate={ramp_rate}, T={T_degC})")
+        #print(f"[VOLT] known_rates={self.known_rates}")
+
+
+        try:
+            V_low = float(self.profiles[low](T_degC))
+            V_high = float(self.profiles[high](T_degC))
+            #print(f"[VOLT] V_low={V_low}, V_high={V_high}")
+
+        except Exception:
+            print(f'[VoltageModel] Invalid polynomial eval at T = {T_degC}')
+            return None
+            
+        # If poly returns nan or masked vals: 
+        if V_low is None or V_high is None:
+            return None
+        if np.isnan(V_low) or np.isnan(V_high):
+            return None
         w = (ramp_rate - low) / (high - low)
-    
-        V_low = float(self.profiles[low](T_degC))
-        V_high = float(self.profiles[high](T_degC))
-    
+     
         return (1 - w) * V_low + w * V_high
 
     #}}}
@@ -125,7 +140,7 @@ class VoltageProfileModel:
     # evaluate_profile: {{{ 
     def evaluate_profile(self, ramp_rate, T_array):
         """ 
-        This will give you voltages for a given array of times 
+        This will give you voltages for a given array of Temps
         """
         V = self.get_profile(ramp_rate)
         return np.array([V(T) for T in T_array])

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from pathlib import Path
-
+import numpy as np
 import matplotlib.pyplot as plt
 import matplotlib.animation as animation
 from matplotlib.widgets import CheckButtons, TextBox
@@ -139,11 +139,15 @@ class MTFPlotter:
         tc, td,
         dt_c_sp, dt_d_sp,
         p, i, d,
-        pct_out, voltage
+        pct_out, voltage,
+        slope_c, slope_d,
     ):
         text = (
             f"TC:        {tc:7.3f} °C\n"
             f"TD:        {td:7.3f} °C\n"
+            f"dT/dt (C): {slope_c:7.3f} °C/min\n"
+            f"dT/dt (D): {slope_d:7.3f} °C/min\n"
+
             f"ΔT(C-SP):  {dt_c_sp:7.3f} °C\n"
             f"ΔT(D-SP):  {dt_d_sp:7.3f} °C\n"
             "\n"
@@ -155,6 +159,41 @@ class MTFPlotter:
             f"Voltage:   {voltage:7.2f} V\n"
         )
         self.readback_text.set_text(text)
+    #}}}
+
+    #  _compute_slope: {{{ 
+    def _compute_slope(self, t, y, window_s=30):
+        """
+        Compute dT/dt over the last `window_s` seconds.
+        Returns slope in °C/min.
+        """
+        import numpy as np
+    
+        # Convert to numpy arrays (fixes the TypeError)
+        t = np.asarray(t, dtype=float)
+        y = np.asarray(y, dtype=float)
+    
+        if len(t) < 2:
+            return 0.0
+    
+        # Convert window to minutes because your time axis is in minutes
+        window_min = window_s / 60.0
+        t_end = t[-1]
+        t_start = t_end - window_min
+    
+        # Find indices inside the window
+        mask = np.where(t >= t_start)[0]
+        if len(mask) < 2:
+            return 0.0
+    
+        t_win = t[mask]
+        y_win = y[mask]
+    
+        # Linear regression slope (°C/min)
+        slope, _ = np.polyfit(t_win, y_win, 1)
+    
+        return slope
+
     #}}}
 
     #}}}
@@ -405,6 +444,13 @@ class MTFPlotter:
         time = d.time
         temp_c = d.temp_c
         temp_d = d.temp_d
+
+        # Compute dT/dt for last 30 seconds
+        slope_c = self._compute_slope(time, temp_c, window_s=30)
+        slope_d = self._compute_slope(time, temp_d, window_s=30)
+        
+
+
         sp = d.sp
     
         delta_c_d  = d.delta_c_d
@@ -580,6 +626,8 @@ class MTFPlotter:
                 last["kd"],
                 last["pct_v"],
                 last["voltage"],
+                slope_c,
+                slope_d,
             )
             
 

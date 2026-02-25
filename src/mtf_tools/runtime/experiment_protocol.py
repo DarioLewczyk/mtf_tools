@@ -284,6 +284,7 @@ class ExperimentProtocol:
             if self.control_modes is not None
             else self.control_mode
         )
+        print(f"[PROTO] Stage {i}: control_mode={mode}")
 
         if mode == "pid":
             pct = (
@@ -291,6 +292,7 @@ class ExperimentProtocol:
                 if self.manual_pid_pcts is not None
                 else self.manual_pid_pct
             )
+            print(f"[PROTO]   manual_pid_pct={pct}")
             return PIDControlStrategy(manual_pct=pct)
 
         if mode == "voltage":
@@ -299,6 +301,7 @@ class ExperimentProtocol:
                 if self.manual_voltage_pcts is not None
                 else self.manual_voltage_pct
             )
+            print(f"[PROTO]   manual_voltage_pct={pct}")
             return VoltageControlStrategy(pct)
 
         if mode == "hybrid":
@@ -307,11 +310,20 @@ class ExperimentProtocol:
                 if self.virtual_ramp_rates is not None
                 else self.virtual_ramp_rate
             )
+            # If still None, fall back to actual furnace ramp ratei
+            if rate is None:
+                rate = self.ramp_rates[i]
+                print(
+                f"[PROTO] Hybrid stage {i}: virtual_ramp_rate is None → "
+                f"falling back to ramp_rates[{i}] = {rate}"
+                )
+
             handoff = (
                 self.handoff_temps[i]
                 if self.handoff_temps is not None
                 else self.handoff_temp
             )
+
             return HybridRampStrategy(rate, handoff)
 
         raise ValueError(f"Unknown control mode: {mode}")
@@ -334,6 +346,13 @@ class ExperimentProtocol:
         self._print_stage_table()
         self._print_metadata()
         print("========================================================\n")
+
+    def print_all_variables(self):
+        print("\n================= PROTOCOL VARIABLE DUMP =================")
+        for key, value in asdict(self).items():
+            print(f"{key:25s} : {value}")
+        print("==========================================================\n")
+
 
     # _print_global_defaults: {{{ 
     def _print_global_defaults(self):

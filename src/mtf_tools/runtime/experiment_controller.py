@@ -446,15 +446,15 @@ class MTFExperimentController:
                     if not still_ramping:
                         print(f'[MTF] Ramp complete (passed guardrail {min_ramp_time:.2f} min)')
                         break
+                    if self.skip_ramp:
+                        print('[MTF] USER INTERRUPTED RAMP.')
+                        self.skip_ramp = False
+                        break
 
                     if (
-                        elapsed > ramp_time_min * 1.5 
-                        and still_ramping 
-                        and not self.skip_ramp
+                        elapsed > ramp_time_min * 1.05 
+                        and still_ramping  
                     ):
-                        if self.skip_ramp:
-                            print('[MTF] USER INTERRUPTED RAMP')
-                            self.skip_ramp = False
                         print('[MTF] Auto ramp detection failed -> switching to time based')
                         protocol.use_auto_ramp_detection = False
                 #}}}

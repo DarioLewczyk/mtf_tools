@@ -26,8 +26,16 @@ class HybridRampStrategy(ControlStrategy):
 
     # start: {{{ 
     def start(self, ctrl, sp, rr):
+        if self.ramp_rate is None:
+            self.ramp_rate = rr
+            #print(f"[HYBRID.start] WARNING: ramp_rate was None, using stage rr={rr}")
+
+
         # Start in manual (open-loop) mode
         ctrl.output3_mode = 3  # manual mode
+
+
+
         self.start_time = time.time()
         self.handed_off = False
         self.start_temp = ctrl.temperature_c_degc
@@ -47,6 +55,11 @@ class HybridRampStrategy(ControlStrategy):
 
     # update: {{{ 
     def update(self, ctrl):
+        #print("\n[HYBRID.update] -----------------------------")
+        #print(f"[HYBRID.update] handed_off={self.handed_off}")
+        #print(f"[HYBRID.update] ramp_rate={self.ramp_rate}")
+        #print(f"[HYBRID.update] start_temp={self.start_temp}")
+
         if self.handed_off:
             return
     
@@ -64,7 +77,15 @@ class HybridRampStrategy(ControlStrategy):
     
         # --- 4. Compute feedforward voltage ---
         V_ff = self.V(T_target) # This is the current target
+        #print(f"[HYBRID.update] V_ff={V_ff}")
+
+        if V_ff is None:
+            print("[Hybrid] Voltage model returned None, Using fallback")
+            V_ff = 0.05 * ctrl._const.psu_max_voltage
+
         pct_ff = self.model.clamp_pct(self.model.voltage_to_pct(V_ff))
+        #print(f"[HYBRID.update] pct_ff(before clamp)={self.model.voltage_to_pct(V_ff) if V_ff is not None else None}")
+
     
         # --- 5. Estimate slope (dT/dt) ---
         now = time.time()
@@ -76,7 +97,7 @@ class HybridRampStrategy(ControlStrategy):
         self.last_time = now
     
         # --- 6. Kick-start or normal feedforward ---
-        kick_threshold = 10.0   # °C below target to trigger boost
+        kick_threshold = 20.0   # °C below target to trigger boost
         boost_factor = 1.5 # 50% larger than feedforward
 
         if T_actual < T_target - kick_threshold:
@@ -88,6 +109,9 @@ class HybridRampStrategy(ControlStrategy):
 
     
         pct = self.model.clamp_pct(pct)
+        #print(f"[HYBRID.update] pct={pct}")
+        #print(f"[HYBRID.update] run_state.control_mode={ctrl.run_state.control_mode}")
+
         ctrl.manual_out = pct
 
         # Update run_state with virtual trajectory + command

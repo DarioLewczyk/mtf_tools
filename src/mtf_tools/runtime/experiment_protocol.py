@@ -113,7 +113,7 @@ class ExperimentProtocol:
     # EXPERIMENT METADATA {{{
     # ============================
     experiment_name: str = "Experiment"
-    exposure_time: int = 6
+    exposure_time: int = 2
     delay_between_measurements: float = 0.5
     pid_update_rate: float = 1.0
     overshoot_limit: float = 50

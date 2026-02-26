@@ -231,13 +231,15 @@ class MTFExperimentController:
         t0: float,
         sample_index:int,
         exposure_time: float,
-        sample_xycoords: tuple[float, float],
+        sample_xycoords: tuple[float, float] | None = None,
     ) -> None:
         idx = int(sample_index)
-        xpos, ypos = sample_xycoords
+        
         logfile = os.path.join(self._base_logfile, f"experimentlog_samples_{idx}.csv")
 
-        self._move_xy_motor(xpos, ypos)
+        if sample_xycoords is not None:
+            xpos, ypos = sample_xycoords
+            self._move_xy_motor(xpos, ypos)
         print("Collecting data now...")
         dark_uid = self.dark.get_dark_uid(exposure_time)
         uid_sample = self.env.scanner.run(
@@ -327,6 +329,8 @@ class MTFExperimentController:
         hold_times = protocol.hold_times
         self.dark.dark_window = protocol.dark_window 
         #}}} 
+        xpos, ypos = sample_xy_coords
+        self._move_xy_motor(xpos, ypos) # Move to the position of the sample once. 
         #  SAFETY SET FURNACE TO JUST ABOVE 25 C for start {{{ 
         self.ctrl.output3_mode = 1 # PID Mode ensured
         self.ctrl.ramp_furnace(
@@ -423,6 +427,7 @@ class MTFExperimentController:
                     # Hybrid mode also sets the setpoint at current temp
                     # With an instant ramp rate
                     # Update the furnace ramp to be the correct one
+                    time.sleep(2)
                     self.ctrl.ramp_furnace(
                         setpoint=sp,
                         ramp_rate=rr, 

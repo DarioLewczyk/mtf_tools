@@ -233,14 +233,14 @@ class LS336Controller:
 
     @property
     def temperature_c_degc(self) -> float:
-        if self._mode == 0:
-            return k_to_c(self.temperature_c)
+        #if self._mode == 0:
+        #    return k_to_c(self.temperature_c)
         return self.temperature_c
 
     @property
     def temperature_d_degc(self) -> float:
-        if self._mode == 0:
-            return k_to_c(self.temperature_d)
+        #if self._mode == 0:
+        #    return k_to_c(self.temperature_d)
         return self.temperature_d
     #}}}
     # --- PID Properties ---: {{{ 
@@ -402,7 +402,8 @@ class LS336Controller:
     @property
     def setpoint(self) -> float:
         raw = self.pvs.setpoint_rbv.get()
-        return k_to_c(raw) if self._mode == 0 else raw
+        #return k_to_c(raw) if self._mode == 0 else raw
+        return raw
 
     @setpoint.setter
     def setpoint(self, v: float) -> None:
@@ -450,8 +451,9 @@ class LS336Controller:
         else:
             raise ValueError("Channel must be 'C' or 'D'")
         current_temp = caget(tc)
-        current_temp_deg_c = k_to_c(current_temp) if self._mode == 0 else current_temp
-        print(f"Current temperature: {current_temp} K ... {current_temp_deg_c} °C")
+        #current_temp_deg_c = k_to_c(current_temp) if self._mode == 0 else current_temp
+        current_temp_deg_c = current_temp
+        print(f"Current temperature: {current_temp_deg_c} °C")
     #}}}
     # print_pid: {{{ 
     def print_pid(self) -> None:

@@ -63,6 +63,7 @@ class MTFLogger:
             "kP",
             "kI",
             "kD",
+            "Timestamp",
         ])
 
         self._file.flush()
@@ -79,6 +80,8 @@ class MTFLogger:
         last = d.last()
         if last is None:
             return
+        # New timestamp column
+        ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     
         row = [
             last["time"],
@@ -92,6 +95,7 @@ class MTFLogger:
             last["kp"],
             last["ki"],
             last["kd"],
+            ts,
         ]
 
         self._queue.put(row)

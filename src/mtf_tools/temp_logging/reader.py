@@ -16,11 +16,15 @@ CANONICAL_KEYS = {
     "kp",
     "ki",
     "kd",
+    "timestamp",
 }
 
 #}}}
 # COLUMN_ALIASES: {{{ 
 COLUMN_ALIASES = {
+    "timestamp": [
+        "timestamp",
+    ],
     "time_min":[
         'time_min',
     ],

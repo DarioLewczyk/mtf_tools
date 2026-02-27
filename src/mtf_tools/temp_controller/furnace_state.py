@@ -74,7 +74,7 @@ class FurnaceStateDetector:
     # Ramp detection
     # -------------------------
     # is_ramping: {{{ 
-    def is_ramping(self, protocol: ExperimentProtocol) -> bool:
+    def is_ramping(self, protocol: ExperimentProtocol, stage_idx:int = 0) -> bool:
         temps, sps, times = self._get_arrays()
         if len(temps) < 10:
             return True
@@ -110,7 +110,9 @@ class FurnaceStateDetector:
             return False
     
         # --- 4. Condition B: Not keeping up with expected ramp rate ---
-        expected_slope = protocol.ramp_rates[protocol.sample_idx]  # °C/min
+        if stage_idx > len(protocol.ramp_rates):
+            stage_idx = 0
+        expected_slope = protocol.ramp_rates[stage_idx]  # °C/min
         # Allow 20% margin
         min_slope = expected_slope * 0.8
     

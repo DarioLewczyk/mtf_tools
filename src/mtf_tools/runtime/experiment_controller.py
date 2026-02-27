@@ -446,7 +446,9 @@ class MTFExperimentController:
                     if elapsed < min_ramp_time:
                         still_ramping = True
                     else:
-                        still_ramping = self.ctrl.furnace_state.is_ramping(protocol)
+                        still_ramping = self.ctrl.furnace_state.is_ramping(
+                                protocol, stage_idx = i
+                        )
 
                     if not still_ramping:
                         print(f'[MTF] Ramp complete (passed guardrail {min_ramp_time:.2f} min)')
@@ -499,7 +501,10 @@ class MTFExperimentController:
             settle_start_temp = self.temperature_c
 
             if not self.ctrl.furnace_state.is_stalled(protocol):
-                while not self._stop_furnace_event.is_set():
+                while (
+                    not self._stop_furnace_event.is_set() 
+                    and protocol.use_auto_settle_detection
+                ):
                     elapsed = self.ctrl.get_elapsed_time_min(settle_start, time.time())
                     if elapsed >= 10:
                         print('[MTF] Waited limit (10 min) to settle, going to hold')

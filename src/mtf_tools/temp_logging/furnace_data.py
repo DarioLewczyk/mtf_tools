@@ -22,6 +22,8 @@ class FurnaceData:
     kp: List[float] = field(default_factory=list)
     ki: List[float] = field(default_factory=list)
     kd: List[float] = field(default_factory=list)
+
+    timestamp: List[str] = field(default_factory=list)
     # _r: Rounding Helper: {{{ 
     @staticmethod
     def _r(x, n):
@@ -32,7 +34,7 @@ class FurnaceData:
         self,
         time, temp_c, temp_d, sp,
         delta_c_d, delta_c_sp, delta_d_sp,
-        pct_v, voltage, kp, ki, kd
+        pct_v, voltage, kp, ki, kd, timestamp
     ):
         """Append a fully rounded row of data."""
 
@@ -52,6 +54,8 @@ class FurnaceData:
         self.kp.append(self._r(kp, 1))
         self.ki.append(self._r(ki, 1))
         self.kd.append(self._r(kd, 1))
+
+        self.timestamp.append(timestamp)
     #}}}
     # last: {{{ 
     def last(self):
@@ -76,6 +80,7 @@ class FurnaceData:
             "kp":          self.kp[i],
             "ki":          self.ki[i],
             "kd":          self.kd[i],
+            "timestamp":   self.timestamp[i]
         }
     #}}}
 #}}}

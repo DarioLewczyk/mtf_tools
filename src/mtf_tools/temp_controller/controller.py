@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import time
 import threading
+from datetime import datetime
 from dataclasses import dataclass, field
 from typing import Optional, List
 from pathlib import Path
@@ -776,12 +777,16 @@ class LS336Controller:
         delta_d_sp = temp_d - sp
     
         t = self.get_elapsed_time_min(self._t0, time.time())
+
+        # Timestamp relevant for experiments
+        ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     
         d.append(
             t,
             temp_c, temp_d, sp,
             delta_c_d, delta_c_sp, delta_d_sp,
             pctv, volt, kp, ki, kd,
+            ts,
         )
     
         if self.logger is not None:

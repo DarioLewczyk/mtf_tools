@@ -14,6 +14,7 @@ import matplotlib.pyplot as plt
 import matplotlib.animation as animation
 from matplotlib.widgets import CheckButtons, TextBox
 from typing import Sequence
+import math
 
 from mtf_tools.temp_logging.furnace_data import FurnaceData
 #}}}
@@ -136,13 +137,29 @@ class MTFPlotter:
     # _update_readback: {{{ 
     def _update_readback(
         self,
+        elapsed_min,
+        timestamp,
         tc, td,
         dt_c_sp, dt_d_sp,
         p, i, d,
         pct_out, voltage,
         slope_c, slope_d,
     ):
+        
+
+        total_seconds = int(elapsed_min * 60)
+        h = total_seconds // 3600
+        m = (total_seconds % 3600) // 60
+        s = total_seconds % 60
+        elapsed_str = f"{h:02d}:{m:02d}:{s:02d}"
+
         text = (
+            "────────────────────────────\n"
+            f"Current Time:\n"
+            f"    {timestamp}\n"
+            f"Elapsed:\n"
+            f"    {elapsed_str} (h:m:s)\n" 
+            "────────────────────────────\n"
             f"TC:        {tc:7.3f} °C\n"
             f"TD:        {td:7.3f} °C\n"
             f"dT/dt (C): {slope_c:7.3f} °C/min\n"
@@ -405,7 +422,7 @@ class MTFPlotter:
         #}}}
         #}}}
         # Readback Panel (right side): {{{ 
-        self.ax_readback = self.fig.add_axes([0.80, 0.05, 0.18, 0.40])
+        self.ax_readback = self.fig.add_axes([0.79, 0.20, 0.18, 0.40])
         self.ax_readback.set_xticks([])
         self.ax_readback.set_yticks([])
         self.ax_readback.set_frame_on(False)
@@ -436,18 +453,25 @@ class MTFPlotter:
     def update(self) -> None: 
         d = self.data
         last = d.last()
+        
+        n = len(d.timestamp)
+        if not (len(d.time) == len(d.temp_c) == len(d.temp_d) == len(d.sp) == n):
+            return  # skip this frame until arrays catch up
+
     
         # If no data yet, skip readback and plotting
         if last is None:
             return
-    
-        time = d.time
+        
+        # Updating to use timestamp instead of time from start
+        times = [datetime.strptime(ts, "%Y-%m-%d %H:%M:%S") for ts in d.timestamp]
+        t_min = d.time
         temp_c = d.temp_c
         temp_d = d.temp_d
 
         # Compute dT/dt for last 30 seconds
-        slope_c = self._compute_slope(time, temp_c, window_s=30)
-        slope_d = self._compute_slope(time, temp_d, window_s=30)
+        slope_c = self._compute_slope(t_min, temp_c, window_s=30)
+        slope_d = self._compute_slope(t_min, temp_d, window_s=30)
         
 
 
@@ -471,20 +495,20 @@ class MTFPlotter:
 
             if self.show_temp_c:
                 self.temp_line_c, = self.ax_temp.plot(
-                    time, temp_c, label="TC C"
+                    times, temp_c, label="TC C"
                 )
             else:
                 self.temp_line_c = None
 
             if self.show_temp_d:
                 self.temp_line_d, = self.ax_temp.plot(
-                    time, temp_d, label="TC D"
+                    times, temp_d, label="TC D"
                 )
             else:
                 self.temp_line_d = None
 
             self.temp_line_sp, = self.ax_temp.plot(
-                time, sp, label="Setpoint", linestyle="--"
+                times, sp, label="Setpoint", linestyle="--"
             )
 
             self.ax_temp.set_ylabel("Temperature (°C)")
@@ -494,10 +518,10 @@ class MTFPlotter:
         # PAUSE CASE {{{
         else:
             if self.show_temp_c and self.temp_line_c:
-                self.temp_line_c.set_data(time,temp_c)
+                self.temp_line_c.set_data(times,temp_c)
             if self.show_temp_d and self.temp_line_d:
-                self.temp_line_d.set_data(time,temp_d)
-            self.temp_line_sp.set_data(time, sp)
+                self.temp_line_d.set_data(times,temp_d)
+            self.temp_line_sp.set_data(times, sp)
         #}}}
         #}}}
         # ΔT {{{
@@ -510,7 +534,7 @@ class MTFPlotter:
             # ∆T (C to D): {{{ 
             if self.show_dt_cd:
                 self.dt_line_cd, = self.ax_delta.plot(
-                    time, delta_c_d, label="ΔT (C-D)"
+                    times, delta_c_d, label="ΔT (C-D)"
                 )
             else:
                 self.dt_line_cd = None
@@ -518,7 +542,7 @@ class MTFPlotter:
             # ∆T (C to SP): {{{ 
             if self.show_dt_csp:
                 self.dt_line_csp, = self.ax_delta.plot(
-                    time, delta_c_sp, label="ΔT (C-SP)"
+                    times, delta_c_sp, label="ΔT (C-SP)"
                 )
             else:
                 self.dt_line_csp = None
@@ -526,7 +550,7 @@ class MTFPlotter:
             # ∆T (D to SP): {{{ 
             if self.show_dt_dsp:
                 self.dt_line_dsp, = self.ax_delta.plot(
-                    time, delta_d_sp, label="ΔT (D-SP)"
+                    times, delta_d_sp, label="ΔT (D-SP)"
                 )
             else:
                 self.dt_line_dsp = None
@@ -539,11 +563,11 @@ class MTFPlotter:
         # PAUSE CASE {{{
         else:
             if self.show_dt_cd and self.dt_line_cd:
-                self.dt_line_cd.set_data(time, delta_c_d)
+                self.dt_line_cd.set_data(times, delta_c_d)
             if self.show_dt_csp and self.dt_line_csp:
-                self.dt_line_csp.set_data(time, delta_c_sp)
+                self.dt_line_csp.set_data(times, delta_c_sp)
             if self.show_dt_dsp and self.dt_line_dsp:
-                self.dt_line_dsp.set_data(time, delta_d_sp)
+                self.dt_line_dsp.set_data(times, delta_d_sp)
 
         #}}}
         #}}}
@@ -555,7 +579,7 @@ class MTFPlotter:
                 self._freeze_x_axis(self.ax_voltage)
 
             self.voltage_line, = self.ax_voltage.plot(
-                time, voltage, label="Voltage", color="tab:purple"
+                times, voltage, label="Voltage", color="tab:purple"
             )
 
             self.ax_voltage.set_ylabel("Voltage (V)")
@@ -564,7 +588,7 @@ class MTFPlotter:
 
         # PAUSE CASE {{{
         else:
-            self.voltage_line.set_data(time, voltage)
+            self.voltage_line.set_data(times, voltage)
         #}}}
         #}}}
         # PID {{{
@@ -575,19 +599,20 @@ class MTFPlotter:
                 self._freeze_x_axis(self.ax_pid)
 
             self.pid_line_p, = self.ax_pid.plot(
-                time, kp, color="tab:red"
+                times, kp, color="tab:red"
             )
             self.pid_line_i, = self.ax_pid_i.plot(
-                time, ki, color="tab:blue"
+                times, ki, color="tab:blue"
             )
             self.pid_line_d, = self.ax_pid_d.plot(
-                time, kd, color="tab:green"
+                times, kd, color="tab:green"
             )
 
             self.ax_pid.set_ylabel("kP", color="tab:red")
             self.ax_pid_i.set_ylabel("kI", color="tab:blue")
             self.ax_pid_d.set_ylabel("kD", color="tab:green")
-            self.ax_pid.set_xlabel("Time (min)")
+            #self.ax_pid.set_xlabel("Time (min)")
+            self.ax_pid.set_xlabel("Time (hh:mm:ss)")
 
             self.ax_pid.tick_params(axis='y', colors='tab:red')
             self.ax_pid_i.tick_params(axis='y', colors='tab:blue')
@@ -609,14 +634,16 @@ class MTFPlotter:
 
         # PAUSE CASE {{{
         else:
-            self.pid_line_p.set_data(time, kp)
-            self.pid_line_i.set_data(time, ki)
-            self.pid_line_d.set_data(time, kd)
+            self.pid_line_p.set_data(times, kp)
+            self.pid_line_i.set_data(times, ki)
+            self.pid_line_d.set_data(times, kd)
         #}}}
         #}}}
         # Update Readback Panel: {{{  
         if last is not None: 
             self._update_readback(
+                last["time"],
+                last["timestamp"],
                 last["temp_c"],
                 last["temp_d"],
                 last["delta_c_sp"],

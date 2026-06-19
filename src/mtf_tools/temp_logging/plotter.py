@@ -26,7 +26,7 @@ class MTFPlotter:
     Expects time-series arrays; does not know about EPICS or logging.
     """
 
-    #= Helpers: {{{
+    # Helpers: {{{
     # _raise_widget_axes {{{
     def _raise_widget_axes(self):
         for ax in self._widget_axes:
@@ -155,6 +155,7 @@ class MTFPlotter:
 
         text = (
             "────────────────────────────\n"
+            f"Start: {self.start_datetime_str}\n"
             f"Current Time:\n"
             f"    {timestamp}\n"
             f"Elapsed:\n"
@@ -217,6 +218,8 @@ class MTFPlotter:
     # __init__ {{{
     def __init__(self, data:FurnaceData = None, title: str | None = None) -> None:
         self.data = data
+        # Store the start of the run using the exact day, H, M, S so it is clear when it was started
+        self.start_datetime_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         # Figure {{{
         self.fig, self.axes = plt.subplots(
             4, 1, figsize=(10, 10), sharex=True
@@ -495,20 +498,20 @@ class MTFPlotter:
 
             if self.show_temp_c:
                 self.temp_line_c, = self.ax_temp.plot(
-                    times, temp_c, label="TC C"
+                    t_min, temp_c, label="TC C"
                 )
             else:
                 self.temp_line_c = None
 
             if self.show_temp_d:
                 self.temp_line_d, = self.ax_temp.plot(
-                    times, temp_d, label="TC D"
+                    t_min, temp_d, label="TC D"
                 )
             else:
                 self.temp_line_d = None
 
             self.temp_line_sp, = self.ax_temp.plot(
-                times, sp, label="Setpoint", linestyle="--"
+                t_min, sp, label="Setpoint", linestyle="--"
             )
 
             self.ax_temp.set_ylabel("Temperature (°C)")
@@ -518,10 +521,10 @@ class MTFPlotter:
         # PAUSE CASE {{{
         else:
             if self.show_temp_c and self.temp_line_c:
-                self.temp_line_c.set_data(times,temp_c)
+                self.temp_line_c.set_data(t_min,temp_c)
             if self.show_temp_d and self.temp_line_d:
-                self.temp_line_d.set_data(times,temp_d)
-            self.temp_line_sp.set_data(times, sp)
+                self.temp_line_d.set_data(t_min,temp_d)
+            self.temp_line_sp.set_data(t_min, sp)
         #}}}
         #}}}
         # ΔT {{{
@@ -534,7 +537,7 @@ class MTFPlotter:
             # ∆T (C to D): {{{ 
             if self.show_dt_cd:
                 self.dt_line_cd, = self.ax_delta.plot(
-                    times, delta_c_d, label="ΔT (C-D)"
+                    t_min, delta_c_d, label="ΔT (C-D)"
                 )
             else:
                 self.dt_line_cd = None
@@ -542,7 +545,7 @@ class MTFPlotter:
             # ∆T (C to SP): {{{ 
             if self.show_dt_csp:
                 self.dt_line_csp, = self.ax_delta.plot(
-                    times, delta_c_sp, label="ΔT (C-SP)"
+                    t_min, delta_c_sp, label="ΔT (C-SP)"
                 )
             else:
                 self.dt_line_csp = None
@@ -550,7 +553,7 @@ class MTFPlotter:
             # ∆T (D to SP): {{{ 
             if self.show_dt_dsp:
                 self.dt_line_dsp, = self.ax_delta.plot(
-                    times, delta_d_sp, label="ΔT (D-SP)"
+                    t_min, delta_d_sp, label="ΔT (D-SP)"
                 )
             else:
                 self.dt_line_dsp = None
@@ -563,11 +566,11 @@ class MTFPlotter:
         # PAUSE CASE {{{
         else:
             if self.show_dt_cd and self.dt_line_cd:
-                self.dt_line_cd.set_data(times, delta_c_d)
+                self.dt_line_cd.set_data(t_min, delta_c_d)
             if self.show_dt_csp and self.dt_line_csp:
-                self.dt_line_csp.set_data(times, delta_c_sp)
+                self.dt_line_csp.set_data(t_min, delta_c_sp)
             if self.show_dt_dsp and self.dt_line_dsp:
-                self.dt_line_dsp.set_data(times, delta_d_sp)
+                self.dt_line_dsp.set_data(t_min, delta_d_sp)
 
         #}}}
         #}}}
@@ -579,7 +582,7 @@ class MTFPlotter:
                 self._freeze_x_axis(self.ax_voltage)
 
             self.voltage_line, = self.ax_voltage.plot(
-                times, voltage, label="Voltage", color="tab:purple"
+                t_min, voltage, label="Voltage", color="tab:purple"
             )
 
             self.ax_voltage.set_ylabel("Voltage (V)")
@@ -588,7 +591,7 @@ class MTFPlotter:
 
         # PAUSE CASE {{{
         else:
-            self.voltage_line.set_data(times, voltage)
+            self.voltage_line.set_data(t_min, voltage)
         #}}}
         #}}}
         # PID {{{
@@ -599,20 +602,20 @@ class MTFPlotter:
                 self._freeze_x_axis(self.ax_pid)
 
             self.pid_line_p, = self.ax_pid.plot(
-                times, kp, color="tab:red"
+                t_min, kp, color="tab:red"
             )
             self.pid_line_i, = self.ax_pid_i.plot(
-                times, ki, color="tab:blue"
+                t_min, ki, color="tab:blue"
             )
             self.pid_line_d, = self.ax_pid_d.plot(
-                times, kd, color="tab:green"
+                t_min, kd, color="tab:green"
             )
 
             self.ax_pid.set_ylabel("kP", color="tab:red")
             self.ax_pid_i.set_ylabel("kI", color="tab:blue")
             self.ax_pid_d.set_ylabel("kD", color="tab:green")
-            #self.ax_pid.set_xlabel("Time (min)")
-            self.ax_pid.set_xlabel("Time (hh:mm:ss)")
+            self.ax_pid.set_xlabel("Time (min)")
+            #self.ax_pid.set_xlabel("Time (hh:mm:ss)")
 
             self.ax_pid.tick_params(axis='y', colors='tab:red')
             self.ax_pid_i.tick_params(axis='y', colors='tab:blue')
@@ -634,9 +637,9 @@ class MTFPlotter:
 
         # PAUSE CASE {{{
         else:
-            self.pid_line_p.set_data(times, kp)
-            self.pid_line_i.set_data(times, ki)
-            self.pid_line_d.set_data(times, kd)
+            self.pid_line_p.set_data(t_min, kp)
+            self.pid_line_i.set_data(t_min, ki)
+            self.pid_line_d.set_data(t_min, kd)
         #}}}
         #}}}
         # Update Readback Panel: {{{  

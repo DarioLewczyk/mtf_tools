@@ -9,5 +9,8 @@ setup (
         "numpy",
         'matplotlib',
         'pyepics',
+        'pyyaml',
+        'pandas',
+        'scipy',
     ],
 )

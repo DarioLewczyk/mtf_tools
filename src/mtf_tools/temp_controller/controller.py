@@ -799,7 +799,8 @@ class LS336Controller:
         title: Optional[str] = None,
         reset_clock: bool = True,
         base_filename: str = "experiment",
-        interval_s:float = 1
+        interval_s:float = 1,
+        plotting:bool = True,
     ) -> None:
         """
         Start continuous logging + plotting of thermometry.
@@ -820,11 +821,12 @@ class LS336Controller:
             data=self.data
         ) 
 
-        # Create plotter
-        self.plotter = MTFPlotter(data=self.data, title=title)
+        if plotting:
+            # Create plotter
+            self.plotter = MTFPlotter(data=self.data, title=title)
 
-        # Start animation
-        self.plotter.start_animation(self.update_data, interval_s)
+            # Start animation
+            self.plotter.start_animation(self.update_data, interval_s)
 
         print(f"Thermometry logging started. Logging to: {self.logger.filepath}")
     #}}}

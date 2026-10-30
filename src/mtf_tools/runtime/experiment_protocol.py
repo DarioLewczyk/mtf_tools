@@ -118,6 +118,8 @@ class ExperimentProtocol:
     pid_update_rate: float = 1.0
     overshoot_limit: float = 50
     log_plt_interval: float = 3
+    log_data_interval: float = 1
+    log_plotting: bool = True
     # }}}
 
     # ============================

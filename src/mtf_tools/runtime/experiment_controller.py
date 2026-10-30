@@ -265,7 +265,9 @@ class MTFExperimentController:
         self.ctrl.log_thermometry(
                 title=protocol.experiment_name,
                 base_filename= protocol.experiment_name,
-                interval_s = protocol.log_plt_interval,
+                plotting_interval_s= protocol.log_plt_interval,
+                logging_interval_s= protocol.log_data_interval,
+                plotting= protocol.log_plotting,
         ) 
         #}}}
         # Start the Experiment: {{{ 
@@ -346,7 +348,9 @@ class MTFExperimentController:
             self.ctrl.log_thermometry(
                 title=protocol.experiment_name,
                 base_filename= protocol.experiment_name,
-                interval_s = protocol.log_plt_interval,
+                plotting_interval_s= protocol.log_plt_interval,
+                logging_interval_s= protocol.log_data_interval,
+                plotting=protocol.log_plotting, 
             ) 
         #}}}
         # Estimate Times and Preview Experiment: {{{ 

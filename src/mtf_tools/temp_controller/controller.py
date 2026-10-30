@@ -824,9 +824,12 @@ class LS336Controller:
         if plotting:
             # Create plotter
             self.plotter = MTFPlotter(data=self.data, title=title)
-
             # Start animation
             self.plotter.start_animation(self.update_data, interval_s)
+        else:
+            # Headless mode: start sampling thread instead of using the 
+            # animation in matplotlib to assist in logging datapoints
+            self.logger.start_headless(self._append_data, interval_s=interval_s)
 
         print(f"Thermometry logging started. Logging to: {self.logger.filepath}")
     #}}}
@@ -855,7 +858,7 @@ class LS336Controller:
         # Close plotter
         if self.plotter is not None:
             self.plotter.close()
-        self.plotter = None
+            self.plotter = None
 
         # Close logger
         if self.logger is not None:

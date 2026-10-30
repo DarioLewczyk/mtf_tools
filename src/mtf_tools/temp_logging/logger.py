@@ -48,6 +48,12 @@ class MTFLogger:
         self._queue: "Queue[List[Any]]" = Queue()
         self._stop_event = Event()
         #}}} 
+
+        # initialize headless sampling thread state: {{{ 
+        self._sample_thread: Thread | None = None
+        self._sample_stop_event = Event()  
+        #}}}
+
         # Open file + write header: {{{ 
         self._file = self.filepath.open("w", newline="")
         self._writer = csv.writer(self._file)
@@ -74,6 +80,39 @@ class MTFLogger:
         #}}}
 
     #}}}
+    # start_headless: {{{ 
+    def start_headless(self, sample_fn, interval_s: float = 1.0) -> None:
+        """Starts continuous sampling via a provided callback at interval_s."""
+        self._sample_stop_event.clear()
+        self._sample_thread = Thread(
+            target=self._headless_loop,
+            args=(sample_fn, interval_s),
+            daemon=True,
+        )
+        self._sample_thread.start()
+    #}}} 
+    # _headless_loop: {{{ 
+    def _headless_loop(self, sample_fn, interval_s: float) -> None:
+        while not self._sample_stop_event.is_set():
+            t0 = time.time()
+            try:
+                sample_fn()  # Appends to FurnaceData and calls log_current_point()
+            except Exception as e:
+                print(f"[MTFLogger] Headless sample error: {e}")
+            
+            elapsed = time.time() - t0
+            time.sleep(max(0.0, interval_s - elapsed))
+    #}}}
+    # stop_headless: {{{  
+    def stop_headless(self) -> None:
+        """Stops the headless sampling loop."""
+        if self._sample_thread and self._sample_thread.is_alive():
+            self._sample_stop_event.set()
+            self._sample_thread.join(timeout=3.0)
+            self._sample_thread = None
+    #}}}
+
+
     # log_current_point:  {{{ 
     def log_current_point(self):
         d = self.data
@@ -135,6 +174,7 @@ class MTFLogger:
     # close: {{{ 
     def close(self) -> None:
         """Stop thread, flush remaining rows, and close file."""
+        self.stop_headless()
         if self._stop_event.is_set():
             return
         self._stop_event.set()

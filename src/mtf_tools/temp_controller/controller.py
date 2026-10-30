@@ -799,37 +799,38 @@ class LS336Controller:
         title: Optional[str] = None,
         reset_clock: bool = True,
         base_filename: str = "experiment",
-        interval_s:float = 1,
-        plotting:bool = True,
+        plotting_interval_s:float = 1.0,
+        logging_interval_s: float = 1.0,
+        plotting: bool = True,
     ) -> None:
         """
-        Start continuous logging + plotting of thermometry.
+        Start continuous logging + optional plotting of thermometry.
 
         - Creates a new timestamped logfile automatically.
-        - Starts background logger.
-        - Starts Matplotlib animation.
+        - Starts background logger thread (driving hardware sampling).
+        - Optionally starts passive Matplotlib plot window.
+
+        If you would like to change the interval of plotting or logging
+        you can now independently change them. 
         """
         if reset_clock:
             self._t0 = time.time()
 
         self._clear_log()
 
-        # Create logger with unique timestamped filename
+        # Logger completely owns hardware acquisition timing & CSV flushing
         self.logger = MTFLogger(
+            sample_fn=self._append_data,
+            interval_s=logging_interval_s,
             base_filename=base_filename,
             dest=self._log_dest,
-            data=self.data
+            data=self.data,
         ) 
 
         if plotting:
-            # Create plotter
+            # Create plotter (passive viewer)
             self.plotter = MTFPlotter(data=self.data, title=title)
-            # Start animation
-            self.plotter.start_animation(self.update_data, interval_s)
-        else:
-            # Headless mode: start sampling thread instead of using the 
-            # animation in matplotlib to assist in logging datapoints
-            self.logger.start_headless(self._append_data, interval_s=interval_s)
+            self.plotter.start_animation(interval_s=plotting_interval_s)
 
         print(f"Thermometry logging started. Logging to: {self.logger.filepath}")
     #}}}

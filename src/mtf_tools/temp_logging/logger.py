@@ -13,31 +13,35 @@ from datetime import datetime
 from pathlib import Path
 from queue import Queue, Empty
 from threading import Thread, Event
-from typing import Iterable, List, Any
+from typing import Callable, List, Any, Optional
 
 from mtf_tools.temp_logging.furnace_data import FurnaceData
 #}}}
 # MTFLogger: {{{ 
 class MTFLogger:
     """
-    Background, crash-safe CSV logger.
+    Background, crash-safe CSV logger with integrated sampling loop.
 
     - Creates a unique, timestamped file on construction.
-    - Accepts rows via `log(row)`.
+    - Runs a background thread to sample data independently of GUI/Plotter.
     - Flushes in a background thread.
     - Guaranteed close via `close()` or context manager.
     """
     # __init__: {{{ 
     def __init__(
         self,
+        sample_fn: Callable[[], None],
+        interval_s: float = 1.0,
         base_filename: str = "experiment",
         dest: str | Path | None = None,
         flush_interval: float = 2.0,
-        data:FurnaceData = None, 
+        data: Optional[FurnaceData] = None, 
     ) -> None:
         self.dest = Path(dest) if dest is not None else Path.cwd()
         self.dest.mkdir(parents=True, exist_ok=True)
         self.data = data
+        self.sample_fn = sample_fn
+        self.interval_s = interval_s
 
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         fname = f"{base_filename}_{timestamp}.csv"
@@ -49,7 +53,7 @@ class MTFLogger:
         self._stop_event = Event()
         #}}} 
 
-        # initialize headless sampling thread state: {{{ 
+        # Sampling thread state: {{{ 
         self._sample_thread: Thread | None = None
         self._sample_stop_event = Event()  
         #}}}
@@ -74,49 +78,50 @@ class MTFLogger:
 
         self._file.flush()
         #}}} 
-        # Background flush thread: {{{ 
+        # Background threads: {{{ 
         self._thread = Thread(target=self._flusher, daemon=True)
         self._thread.start()
+
+        self.start_sampling()
         #}}}
 
     #}}}
-    # start_headless: {{{ 
-    def start_headless(self, sample_fn, interval_s: float = 1.0) -> None:
-        """Starts continuous sampling via a provided callback at interval_s."""
+    # start_sampling: {{{ 
+    def start_sampling(self) -> None:
+        """Starts continuous background sampling loop."""
         self._sample_stop_event.clear()
         self._sample_thread = Thread(
-            target=self._headless_loop,
-            args=(sample_fn, interval_s),
+            target=self._sampling_loop,
             daemon=True,
         )
         self._sample_thread.start()
     #}}} 
-    # _headless_loop: {{{ 
-    def _headless_loop(self, sample_fn, interval_s: float) -> None:
+    # _sampling_loop: {{{ 
+    def _sampling_loop(self) -> None:
         while not self._sample_stop_event.is_set():
             t0 = time.time()
             try:
-                sample_fn()  # Appends to FurnaceData and calls log_current_point()
+                self.sample_fn()  # Calls _append_data(), appending to FurnaceData & queueing row
             except Exception as e:
-                print(f"[MTFLogger] Headless sample error: {e}")
+                print(f"[MTFLogger] Sampling error: {e}")
             
             elapsed = time.time() - t0
-            time.sleep(max(0.0, interval_s - elapsed))
+            time.sleep(max(0.0, self.interval_s - elapsed))
     #}}}
-    # stop_headless: {{{  
-    def stop_headless(self) -> None:
-        """Stops the headless sampling loop."""
+    # stop_sampling: {{{  
+    def stop_sampling(self) -> None:
+        """Stops the sampling loop."""
         if self._sample_thread and self._sample_thread.is_alive():
             self._sample_stop_event.set()
             self._sample_thread.join(timeout=3.0)
             self._sample_thread = None
     #}}}
 
-
     # log_current_point:  {{{ 
     def log_current_point(self):
-        d = self.data
-        last = d.last()
+        if self.data is None:
+            return
+        last = self.data.last()
         if last is None:
             return
     
@@ -143,13 +148,10 @@ class MTFLogger:
         """Background thread: periodically flush queued rows to disk."""
         while not self._stop_event.is_set():
             try:
-                # Block for a bit, then drain queue
                 time.sleep(self.flush_interval)
                 self._flush_all()
             except Exception:
-                # In production you might log this somewhere else
                 pass
-        # Final flush on exit
         self._flush_all()
     #}}}
     #  _flush_all: {{{ 
@@ -174,7 +176,7 @@ class MTFLogger:
     # close: {{{ 
     def close(self) -> None:
         """Stop thread, flush remaining rows, and close file."""
-        self.stop_headless()
+        self.stop_sampling()
         if self._stop_event.is_set():
             return
         self._stop_event.set()
